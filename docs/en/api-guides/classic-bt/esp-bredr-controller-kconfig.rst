@@ -17,7 +17,7 @@ Configuration path:
 
 .. note::
 
-   When ESP-Bluedroid HFP is enabled and :ref:`CONFIG_BT_CTRL_BR_EDR_MAX_SYNC_CONN` is ``0``, the build system sets the effective SCO/eSCO connection count to ``1``. See :component_file:`bt/porting_btdm/controller/bredr/include/bredr_user_cfg.h`.
+    When ESP-Bluedroid HFP is enabled, :ref:`CONFIG_BT_CTRL_BR_EDR_MAX_SYNC_CONN` defaults to ``1`` and is restricted to the range ``1`` to ``3``, because HFP requires at least one SCO/eSCO connection.
 
 When BR/EDR is enabled (**BR/EDR Only** or **Dual Mode**), standard commands for inquiry, ACL connection, pairing, encryption, sniff, role switch, scan/page, AFH, EIR, and informational queries are available without enabling the optional feature options below.
 
@@ -145,6 +145,9 @@ These options configure controller capacity and RF defaults. They do not enable 
        | ``SYNC_RX_BUF_NB_PER_LINK`` is the average RX buffer count per link (static + dynamic). If static RX buffers are fewer than ``SYNC_RX_BUF_NB_PER_LINK`` × active sync links, the RX pool grows or shrinks as links are created or torn down. Set it to ``0`` to disable dynamic sync RX buffers.
    * - ``CONFIG_BT_CTRL_BR_EDR_SCO_DATA_PATH_HCI``
      - Default SCO/eSCO data path. Only HCI is supported; PCM/I2S routing is not yet available.
+   * - :ref:`CONFIG_BT_CTRL_BR_EDR_RS_MAX_SLOT_RESTORE_EN`
+     - | Restore TX max slots and RX max slots to the values used before a role switch. Enabled by default.
+       | The Bluetooth Core Specification resets max slots on role switch and expects them to be renegotiated, so this controller behavior is not specified. Disable it for Bluetooth qualification. The default is disabled when :ref:`CONFIG_BT_CLASSIC_BQB_ENABLED` is enabled.
    * - | :ref:`CONFIG_BT_CTRL_BR_EDR_TX_CCA_ENABLED`
        | + :ref:`CONFIG_BT_CTRL_BR_EDR_CCA_RSSI_THRESH`
      - TX Clear Channel Assessment. When enabled, the controller may cancel a transmission if the measured signal is stronger than the CCA threshold (unit: -1 dBm). No dedicated HCI command.
@@ -156,6 +159,11 @@ These options configure controller capacity and RF defaults. They do not enable 
      - | Default TX power levels (dBm) for ACL, Page, Page Scan, and Inquiry Scan.
        | The actual chip-supported TX power range can be obtained with the function :cpp:func:`esp_bredr_tx_power_range_get`. Values outside that range are rejected.
        | ACL link power can be adjusted on peer LMP power-control requests. The initial ACL power is taken from ``TX_PWR_PAGE`` (Central) or ``TX_PWR_PSCAN`` (Peripheral); keep those within the ACL min/max range when possible.
+   * - :ref:`CONFIG_BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN`
+     - | Dynamically modifies the default ACL TX power through :cpp:func:`esp_bredr_acl_dft_tx_power_range_set` and :cpp:func:`esp_bredr_acl_dft_tx_power_range_get`. Values are in dBm.
+       | Obtain the supported range with :cpp:func:`esp_bredr_tx_power_range_get`. Values outside that range are rejected.
+       | Mutually exclusive with :ref:`CONFIG_BT_CLASSIC_ENABLE_POWER_CTRL_VSC`; this option is hidden when that one is enabled.
+       | After :cpp:func:`esp_bredr_acl_dft_tx_power_range_set` is called, ``HCI_Reset`` does not restore the previous default ACL TX power range. The range set by this API is retained.
    * - :ref:`CONFIG_BT_CTRL_BR_EDR_TX_PWR_APB`
      - Default TX power for APB. Available when :ref:`CONFIG_BT_CTRL_BR_EDR_APB_EN` is enabled.
    * - | :ref:`CONFIG_BT_CTRL_BR_EDR_TX_PWR_CPB`

@@ -226,6 +226,9 @@ esp_err_t esp_bt_controller_deinit(void);
  *               Due to a known issue, you cannot call esp_bt_controller_enable() a second time
  *               to change the controller mode dynamically. To change controller mode, call
  *               esp_bt_controller_disable() and then call esp_bt_controller_enable() with the new mode.
+ * @note With controller BLE Log v2 enabled, enabling the controller does not reopen
+ *       logging paused by disable. A full BLE Log deinit/init cycle is required
+ *       to start a new logging session; repeated log init alone does not reopen it.
  * @param mode : the mode(BLE/BT/BTDM) to enable. For compatible of API, retain this argument. This mode must be
  *               equal as the mode in "cfg" of esp_bt_controller_init().
  * @return       ESP_OK - success, other - failed
@@ -234,6 +237,10 @@ esp_err_t esp_bt_controller_enable(esp_bt_mode_t mode);
 
 /**
  * @brief  Disable BT controller
+ * @note With controller BLE Log v2 enabled, once disable pauses logging, the shared
+ *       write gate stays closed, including if the controller subsequently fails to
+ *       disable. This also stops host and HCI writes to BLE Log. Buffered output
+ *       can still drain. A later controller enable does not reopen logging.
  * @return       ESP_OK - success, other - failed
  */
 esp_err_t esp_bt_controller_disable(void);
@@ -253,6 +260,61 @@ esp_err_t esp_bt_controller_disable(void);
  *      - ESP_ERR_NOT_SUPPORTED: not supported
  */
 esp_err_t esp_bredr_tx_power_range_get(int8_t *min_power, int8_t *max_power);
+
+#if UC_BR_EDR_DYNAMIC_TX_PWR_EN
+/**
+ * @brief  Set the default BR/EDR ACL TX power range, in dBm
+ *
+ * Configures the default ACL TX power range inherited by subsequently created ACL connections.
+ * Existing connections are not affected.
+ *
+ * @note
+ *      1. Please call this function after `esp_bt_controller_init()` or `esp_bt_controller_enable()`.
+ *      2. This API requires `BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN` to be enabled in menuconfig.
+ *         That option is not available when `BT_CLASSIC_ENABLE_POWER_CTRL_VSC` is enabled.
+ *      3. The chip-supported range is reported by `esp_bredr_tx_power_range_get()`. `min_power` and
+ *         `max_power` must satisfy `min_power <= max_power` and fall within that range.
+ *      4. `HCI_Reset` does not restore the previous default ACL TX power range. The range set by
+ *         this API is retained.
+ *
+ * @param[in]  min_power The minimum default ACL TX power, in dBm
+ * @param[in]  max_power The maximum default ACL TX power, in dBm
+ *
+ * @return
+ *      - ESP_OK: Success
+ *      - ESP_ERR_INVALID_ARG: Invalid argument (e.g. min > max or outside the supported range)
+ *      - ESP_ERR_INVALID_STATE: Controller is neither initialized nor enabled
+ *      - ESP_FAIL: Configure failed
+ */
+esp_err_t esp_bredr_acl_dft_tx_power_range_set(int8_t min_power, int8_t max_power);
+
+/**
+ * @brief  Get the current default BR/EDR ACL TX power range, in dBm
+ *
+ * @note
+ *      1. This API requires `BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN` to be enabled in menuconfig.
+ *         That option is not available when `BT_CLASSIC_ENABLE_POWER_CTRL_VSC` is enabled.
+ *      2. The chip-supported range can be obtained with `esp_bredr_tx_power_range_get()`.
+ *
+ * @param[out]  min_power Pointer to store the minimum power in dBm; cannot be NULL
+ * @param[out]  max_power Pointer to store the maximum power in dBm; cannot be NULL
+ *
+ * @return
+ *      - ESP_OK: Success
+ *      - ESP_ERR_INVALID_ARG: Invalid argument (NULL pointer)
+ *      - ESP_ERR_INVALID_STATE: Controller is neither initialized nor enabled
+ *      - ESP_FAIL: Read failed
+ */
+esp_err_t esp_bredr_acl_dft_tx_power_range_get(int8_t *min_power, int8_t *max_power);
+#endif // UC_BR_EDR_DYNAMIC_TX_PWR_EN
+
+/**
+ * @brief Dump BR/EDR controller mempool usage.
+ *
+ * @note For internal debugging only; not intended for customer use.
+ *       No-op if tracing is disabled.
+ */
+void esp_bredr_mempool_dump_stats(void);
 #endif // (UC_BT_CTRL_BR_EDR_IS_ENABLE)
 
 /** @brief esp_vhci_host_callback

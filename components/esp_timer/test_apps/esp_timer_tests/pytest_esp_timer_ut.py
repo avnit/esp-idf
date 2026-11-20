@@ -14,6 +14,7 @@ from pytest_embedded_idf.utils import idf_parametrize
         ('single_core', 'esp32'),
         ('freertos_compliance', 'esp32'),
         ('isr_dispatch_esp32', 'esp32'),
+        ('delete_isr_esp32', 'esp32'),
         ('isr_dispatch_esp32c3', 'esp32c3'),
         ('cpu1_esp32', 'esp32'),
         ('any_cpu_esp32', 'esp32'),
@@ -30,6 +31,14 @@ def test_esp_timer(dut: Dut) -> None:
 @pytest.mark.parametrize('config', ['default'], indirect=True)
 @idf_parametrize('target', ['linux'], indirect=['target'])
 def test_esp_timer_linux(dut: Dut) -> None:
+    dut.run_all_single_board_cases(timeout=180)
+
+
+@pytest.mark.host_test
+@pytest.mark.macos
+@pytest.mark.parametrize('config', ['default'], indirect=True)
+@idf_parametrize('target', ['linux'], indirect=['target'])
+def test_esp_timer_macos(dut: Dut) -> None:
     dut.run_all_single_board_cases(timeout=180)
 
 

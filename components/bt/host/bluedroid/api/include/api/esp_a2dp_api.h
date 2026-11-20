@@ -27,6 +27,8 @@ extern "C" {
 
 typedef uint16_t esp_a2d_conn_hdl_t;            /*!< Connection handle, associate with specific device that connected */
 
+#define ESP_A2D_INVALID_CONN_HDL    (0)         /*!< Invalid A2DP connection handle */
+
 /* Media codec types supported by A2DP. */
 #define ESP_A2D_MCT_SBC         (0)             /*!< SBC */
 #define ESP_A2D_MCT_M12         (0x01)          /*!< MPEG-1, 2 Audio */
@@ -287,13 +289,16 @@ typedef enum {
     ESP_A2D_MEDIA_CTRL_ACK_EVT,                /*!< acknowledge event in response to media control commands */
     ESP_A2D_PROF_STATE_EVT,                    /*!< indicate a2dp init&deinit complete */
     ESP_A2D_SEP_REG_STATE_EVT,                 /*!< indicate a2dp stream endpoint register status */
-    ESP_A2D_SNK_PSC_CFG_EVT,                   /*!< protocol service capabilities configured，only used for A2DP SINK */
-    ESP_A2D_SNK_SET_DELAY_VALUE_EVT,           /*!< indicate a2dp sink set delay report value complete,  only used for A2DP SINK */
-    ESP_A2D_SNK_GET_DELAY_VALUE_EVT,           /*!< indicate a2dp sink get delay report value complete,  only used for A2DP SINK */
-    ESP_A2D_REPORT_SNK_DELAY_VALUE_EVT,        /*!< report delay value,  only used for A2DP SRC */
+    ESP_A2D_SNK_PSC_CFG_EVT,                   /*!< protocol service capabilities configured, only used for A2DP SINK */
+    ESP_A2D_SNK_SET_DELAY_VALUE_EVT,           /*!< indicate a2dp sink set delay report value complete, only used for A2DP SINK */
+    ESP_A2D_SNK_GET_DELAY_VALUE_EVT,           /*!< indicate a2dp sink get delay report value complete, only used for A2DP SINK */
+    ESP_A2D_REPORT_SNK_DELAY_VALUE_EVT,        /*!< report delay value, only used for A2DP SRC */
     ESP_A2D_REPORT_SNK_CODEC_CAPS_EVT,         /*!< report currently selected sink codec capabilities, only used for A2DP SRC */
     ESP_A2D_SRC_SET_PREF_MCC_EVT,              /*!< indicate a2dp source set preferred media codec configuration status, only used for A2DP SRC */
     ESP_A2D_REPORT_SNK_ALL_CODEC_CAPS_EVT,     /*!< report all supported sink codec capabilities, only used for A2DP SRC */
+    ESP_A2D_SNK_ACTIVE_DEVICE_EVT,             /*!< rendered device changed while more than one source is connected,
+                                                    or the result of get/set active device, only used for A2DP SINK */
+    ESP_A2D_AUDIO_STATS_EVT,                   /*!< audio packet counters are ready. Reported only when CONFIG_BT_A2DP_AUDIO_STATS is enabled */
 } esp_a2d_cb_event_t;
 
 /**
@@ -306,6 +311,35 @@ typedef struct {
     uint16_t    data_len;                       /*!< audio data len */
     uint8_t    *data;                           /*!< pointer to audio data start */
 } esp_a2d_audio_buff_t;                         /*!< struct to store audio data */
+
+#ifdef CONFIG_BT_A2DP_AUDIO_STATS
+/**
+ * @brief A2DP audio packet counters for one stream.
+ *
+ * Cleared when the audio state becomes ESP_A2D_AUDIO_STATE_STARTED.
+ * esp_a2d_get_audio_stats() does not clear them. The counters are reported
+ * in ESP_A2D_AUDIO_STATS_EVT. After streaming stops, they stay readable
+ * until the next STARTED. The packet fields are counts. The application
+ * times the playback when it needs a duration.
+ *
+ * handled_pkts counts packets the host stack has handled.
+ *
+ * Source: packets placed on the TX queue. This includes packets later
+ * dropped, packets not yet taken by BTU, and packets discarded by a suspend
+ * or stop flush. lost_pkts is included in handled_pkts, so the loss rate is
+ * lost_pkts / handled_pkts.
+ *
+ * Sink: media packets received at BTC. Sequence gaps are only in lost_pkts,
+ * so the loss rate is lost_pkts / (handled_pkts + lost_pkts).
+ */
+typedef struct {
+    esp_a2d_conn_hdl_t conn_hdl;  /*!< Connection handle of this stream. */
+    uint32_t handled_pkts;        /*!< Packets handled by the host stack (source: queued for TX, sink: received at BTC). See the note above. */
+    uint32_t lost_pkts;           /*!< Source: packets dropped from the TX queue. Sink: packets missing from the sequence. */
+    uint32_t lost_pkts_burst_max; /*!< Largest number of packets lost in a single event. */
+    uint32_t glitch_count;        /*!< Number of glitches. One internal source queue drop or one sink forward sequence gap counts as one. */
+} esp_a2d_audio_stats_t;
+#endif /* CONFIG_BT_A2DP_AUDIO_STATS */
 
 /**
  * @brief A2DP state callback parameters
@@ -346,6 +380,7 @@ typedef union {
     struct media_ctrl_stat_param {
         esp_a2d_media_ctrl_t cmd;              /*!< media control commands to acknowledge */
         esp_a2d_media_ctrl_ack_t status;       /*!< acknowledgement to media control commands */
+        esp_a2d_conn_hdl_t conn_hdl;           /*!< connection handle */
     } media_ctrl_stat;                         /*!< status in acknowledgement to media control commands */
 
     /**
@@ -420,6 +455,39 @@ typedef union {
         uint8_t sep_num;                        /*!< number of A2DP sink SEP information */
     } a2d_report_snk_all_codec_caps_stat;       /*!< A2DP source received all sink codec capabilities */
 
+    /**
+     * @brief ESP_A2D_SNK_ACTIVE_DEVICE_EVT
+     *
+     * Reported when the rendered device changes and at least two sources are
+     * connected, and as the result of esp_a2d_sink_get_active_device() or
+     * esp_a2d_sink_set_active_device(). A single connection does not emit this
+     * event on stream start or stop. A get that finds no selection reports
+     * active = false and status = ESP_BT_STATUS_SUCCESS.
+     */
+    struct a2d_snk_active_device_param {
+        bool active;                            /*!< false when no connected device is selected,
+                                                     in which case remote_bda and conn_hdl are meaningless.
+                                                     Ignored when status is not ESP_BT_STATUS_SUCCESS */
+        esp_bd_addr_t remote_bda;               /*!< selected device when the connection handle is known */
+        esp_a2d_conn_hdl_t conn_hdl;            /*!< connection handle of the selected device, or of a failed
+                                                     esp_a2d_sink_set_active_device() request */
+        esp_bt_status_t status;                 /*!< ESP_BT_STATUS_SUCCESS, or the reason set-active failed.
+                                                     A non-success status is only an acknowledgement of
+                                                     esp_a2d_sink_set_active_device() and does not change
+                                                     the current selection */
+    } a2d_snk_active_device;                    /*!< A2DP sink active device information */
+
+#ifdef CONFIG_BT_A2DP_AUDIO_STATS
+    /**
+     * @brief ESP_A2D_AUDIO_STATS_EVT
+     */
+    struct a2d_audio_stats_param {
+        esp_err_t status;                      /*!< ESP_OK, ESP_ERR_INVALID_ARG when conn_hdl has no counters,
+                                                    or ESP_ERR_NOT_SUPPORTED for an external-codec source */
+        esp_a2d_audio_stats_t stats;           /*!< packet counters. Valid when status is ESP_OK */
+    } audio_stats;                             /*!< A2DP audio packet counters */
+#endif
+
 } esp_a2d_cb_param_t;
 
 /**
@@ -442,18 +510,18 @@ typedef void (* esp_a2d_cb_t)(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *para
 typedef void (* esp_a2d_sink_audio_data_cb_t)(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_audio_buff_t *audio_buf);
 
 /**
- * @brief           Allocate a audio buffer to store and send audio data, can be used in both sink and source.
+ * @brief           Allocate an audio buffer to store and send audio data. It can be used by both sink and source.
  *
  * @param[in]       size: buffer size to allocate
  *
  * @return          allocated audio buffer, if Bluedroid is not enabled, no memory, or size is
- *                  zeros, will return NULL
+ *                  zero, will return NULL
  *
  */
 esp_a2d_audio_buff_t *esp_a2d_audio_buff_alloc(uint16_t size);
 
 /**
- * @brief           Free a audio buffer allocated by esp_a2d_audio_buff_alloc.
+ * @brief           Free an audio buffer allocated by esp_a2d_audio_buff_alloc.
  *
  * @param[in]       audio_buf: audio buffer to free
  *
@@ -470,7 +538,7 @@ void esp_a2d_audio_buff_free(esp_a2d_audio_buff_t *audio_buf);
  * @return
  *                  - ESP_OK: success
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
- *                  - ESP_FAIL: if callback is a NULL function pointer
+ *                  - ESP_ERR_INVALID_ARG: if callback is a NULL function pointer
  *
  */
 esp_err_t esp_a2d_register_callback(esp_a2d_cb_t callback);
@@ -494,7 +562,7 @@ esp_err_t esp_a2d_sink_register_audio_data_callback(esp_a2d_sink_audio_data_cb_t
  *
  * @brief           Initialize the bluetooth A2DP sink module. This function should be called
  *                  after esp_bluedroid_enable() completes successfully, and ESP_A2D_PROF_STATE_EVT
- *                  with ESP_A2D_INIT_SUCCESS will reported to the APP layer. Note: A2DP can work independently.
+ *                  with ESP_A2D_INIT_SUCCESS will be reported to the APP layer. Note: A2DP can work independently.
  *                  If you want to use AVRC together, you should initiate AVRC first. This
  *                  function should be called after esp_bluedroid_enable() completes successfully.
  *
@@ -507,7 +575,7 @@ esp_err_t esp_a2d_sink_register_audio_data_callback(esp_a2d_sink_audio_data_cb_t
 esp_err_t esp_a2d_sink_init(void);
 
 /**
- * @brief           Register a a2dp sink Stream Endpoint (SEP) with specific codec capability, shall register
+ * @brief           Register an A2DP sink Stream Endpoint (SEP) with specific codec capability, shall register
  *                  SEP after a2dp sink initializing and before a2dp connection establishing. Register the same
  *                  SEP index repeatedly will overwrite the old one.
  *                  It is necessary to set BT_A2DP_USE_EXTERNAL_CODEC to y.
@@ -536,7 +604,14 @@ esp_err_t esp_a2d_sink_register_stream_endpoint(uint8_t seid, const esp_a2d_mcc_
  *
  * @brief           De-initialize for A2DP sink module. This function
  *                  should be called only after esp_bluedroid_enable() completes successfully,
- *                  and ESP_A2D_PROF_STATE_EVT with ESP_A2D_DEINIT_SUCCESS will reported to APP layer.
+ *                  and ESP_A2D_PROF_STATE_EVT with ESP_A2D_DEINIT_SUCCESS will be reported to the APP layer.
+ *
+ * @note            If an A2DP connection exists when this function is called, reporting of
+ *                  ESP_A2D_CONNECTION_STATE_EVT with ESP_A2D_CONNECTION_STATE_DISCONNECTED is not
+ *                  guaranteed. When this function returns ESP_OK, ESP_A2D_PROF_STATE_EVT with
+ *                  ESP_A2D_DEINIT_SUCCESS is reported.
+ *                  After that deinitialization event is reported, the protocol stack resources are released,
+ *                  and the disconnection event will not be reported afterwards.
  *
  * @return
  *                  - ESP_OK: if the deinitialization request is sent successfully
@@ -556,6 +631,7 @@ esp_err_t esp_a2d_sink_deinit(void);
  * @return
  *                  - ESP_OK: connect request is sent to lower layer successfully
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: if remote_bda is a NULL pointer
  *                  - ESP_FAIL: others
  *
  */
@@ -571,10 +647,33 @@ esp_err_t esp_a2d_sink_connect(esp_bd_addr_t remote_bda);
  * @return
  *                  - ESP_OK: disconnect request is sent to lower layer successfully
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: if remote_bda is a NULL pointer
+ *                  - ESP_FAIL: others
+ *
+ * @deprecated      Please use esp_a2d_sink_disconnect_by_handle() instead.
+ */
+esp_err_t esp_a2d_sink_disconnect(esp_bd_addr_t remote_bda)
+__attribute__((deprecated("Please use esp_a2d_sink_disconnect_by_handle() instead")));
+
+/**
+ *
+ * @brief           Disconnect from the remote A2DP source device identified by connection handle.
+ *                  This API must be called after esp_a2d_sink_init() and before esp_a2d_sink_deinit().
+ *
+ * @param[in]       conn_hdl: connection handle, reported in ESP_A2D_CONNECTION_STATE_EVT
+ *
+ * @note            If @p conn_hdl is not ESP_A2D_INVALID_CONN_HDL but does not match a
+ *                  connected A2DP peer, this function still returns ESP_OK and the
+ *                  request is then ignored. No further event is reported.
+ *
+ * @return
+ *                  - ESP_OK: disconnect request is sent to lower layer successfully
+ *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: @p conn_hdl is ESP_A2D_INVALID_CONN_HDL
  *                  - ESP_FAIL: others
  *
  */
-esp_err_t esp_a2d_sink_disconnect(esp_bd_addr_t remote_bda);
+esp_err_t esp_a2d_sink_disconnect_by_handle(esp_a2d_conn_hdl_t conn_hdl);
 
 /**
  *
@@ -608,18 +707,98 @@ esp_err_t esp_a2d_sink_get_delay_value(void);
 
 /**
  *
+ * @brief           Get the device selected for rendering. When several source devices
+ *                  are connected, only one of them is rendered at a time, media packets of the others
+ *                  are discarded. The selected device may still be idle (connected, not streaming)
+ *                  after esp_a2d_sink_set_active_device(). The result is reported asynchronously in
+ *                  ESP_A2D_SNK_ACTIVE_DEVICE_EVT (param->a2d_snk_active_device). This API must be
+ *                  called after esp_a2d_sink_init() and before esp_a2d_sink_deinit().
+ *
+ * @return
+ *                  - ESP_OK: if the request is sent successfully
+ *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_FAIL: others
+ *
+ */
+esp_err_t esp_a2d_sink_get_active_device(void);
+
+/**
+ *
+ * @brief           Choose which connected device gets rendered. The device only has to be
+ *                  connected; it does not have to be streaming. Any previously rendered stream is
+ *                  suspended. If the target is idle, AVRCP Play is sent so it can start.
+ *                  ESP_A2D_SNK_ACTIVE_DEVICE_EVT is reported on both success and failure:
+ *                  check param->a2d_snk_active_device.status. This API must be called
+ *                  after esp_a2d_sink_init() and before esp_a2d_sink_deinit().
+ *
+ * @param[in]       conn_hdl: connection handle of the device to render, reported in
+ *                  ESP_A2D_CONNECTION_STATE_EVT
+ *
+ * @note            With more than one source connected, this API uses AVRCP Controller
+ *                  passthrough commands (Pause on the previously rendered device, Play on an
+ *                  idle target) so the phones stop and start their players. Initialize AVRCP
+ *                  with esp_avrc_ct_init() before esp_a2d_sink_init(). If AVRCP is not initialized,
+ *                  those commands are silently skipped and only a local A2DP Suspend is sent;
+ *                  the previously streaming phone may look like it is still playing.
+ *
+ * @note            If @p conn_hdl is not ESP_A2D_INVALID_CONN_HDL but does not match a
+ *                  connected peer, this function still returns ESP_OK. Failure is
+ *                  reported in ESP_A2D_SNK_ACTIVE_DEVICE_EVT.
+ *
+ * @note            When a stack Play/Pause pair for the target, or for the device
+ *                  that would be suspended, is still outstanding, the event status
+ *                  is ESP_BT_STATUS_BUSY and the current selection is unchanged.
+ *                  Retry the call after that pair completes, about one second.
+ *
+ * @return
+ *                  - ESP_OK: if the request is sent successfully
+ *                  - ESP_ERR_INVALID_ARG: @p conn_hdl is ESP_A2D_INVALID_CONN_HDL
+ *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_FAIL: others
+ *
+ */
+esp_err_t esp_a2d_sink_set_active_device(esp_a2d_conn_hdl_t conn_hdl);
+
+/**
+ *
  * @brief           Media control commands. This API can be used for both A2DP sink and source
- *                  and must be called after esp_a2d_sink_init() and before esp_a2d_sink_deinit().
+ *                  and must be called after esp_a2d_sink_init() or esp_a2d_source_init(), and
+ *                  before the corresponding deinit.
  *
  * @param[in]       ctrl: control commands for A2DP data channel
  *
  * @return
  *                  - ESP_OK: control command is sent to lower layer successfully
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: invalid control command
+ *                  - ESP_FAIL: others
+ *
+ * @deprecated      Please use esp_a2d_media_ctrl_by_handle() instead.
+ */
+esp_err_t esp_a2d_media_ctrl(esp_a2d_media_ctrl_t ctrl)
+__attribute__((deprecated("Please use esp_a2d_media_ctrl_by_handle() instead")));
+
+/**
+ *
+ * @brief           Media control commands for the A2DP connection identified by connection handle.
+ *                  This API can be used for both A2DP sink and source and must be called after
+ *                  esp_a2d_sink_init() or esp_a2d_source_init(), and before the corresponding deinit.
+ *
+ * @param[in]       conn_hdl: connection handle, reported in ESP_A2D_CONNECTION_STATE_EVT
+ * @param[in]       ctrl: control commands for A2DP data channel
+ *
+ * @note            If @p conn_hdl is not ESP_A2D_INVALID_CONN_HDL but does not match a
+ *                  connected A2DP peer, this function still returns ESP_OK. The command
+ *                  is then rejected with ESP_A2D_MEDIA_CTRL_ACK_FAILURE.
+ *
+ * @return
+ *                  - ESP_OK: control command is sent to lower layer successfully
+ *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: @p conn_hdl is ESP_A2D_INVALID_CONN_HDL, or @p ctrl is invalid
  *                  - ESP_FAIL: others
  *
  */
-esp_err_t esp_a2d_media_ctrl(esp_a2d_media_ctrl_t ctrl);
+esp_err_t esp_a2d_media_ctrl_by_handle(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_media_ctrl_t ctrl);
 
 /**
  * @brief       This function is used to get the status of A2DP
@@ -628,17 +807,17 @@ esp_err_t esp_a2d_media_ctrl(esp_a2d_media_ctrl_t ctrl);
  *
  * @return
  *              - ESP_OK: success
- *              - other: failed
+ *              - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *              - ESP_ERR_INVALID_ARG: if profile_status is a NULL pointer
  */
 esp_err_t esp_a2d_get_profile_status(esp_a2d_profile_status_t *profile_status);
 
 
 /**
  *
- * @brief           Initialize the bluetooth A2DP source module. A2DP can work independently.
- *                  If you want to use AVRC together, you should initiate AVRC first. This function should be called
+ * @brief           Initialize the bluetooth A2DP source module. This function should be called
  *                  after esp_bluedroid_enable() completes successfully, and ESP_A2D_PROF_STATE_EVT
- *                  with ESP_A2D_INIT_SUCCESS will reported to the APP layer. Note: A2DP can work independently.
+ *                  with ESP_A2D_INIT_SUCCESS will be reported to the APP layer. Note: A2DP can work independently.
  *                  If you want to use AVRC together, you should initiate AVRC first.
  *
  * @return
@@ -667,7 +846,7 @@ esp_err_t esp_a2d_source_init(void);
 esp_err_t esp_a2d_source_set_pref_mcc(esp_a2d_conn_hdl_t conn_hdl, const esp_a2d_mcc_t *pref_mcc);
 
 /**
- * @brief           Register a a2dp source Stream Endpoint (SEP) with specific codec capability, shall register
+ * @brief           Register an A2DP source Stream Endpoint (SEP) with specific codec capability, shall register
  *                  SEP after a2dp source initializing and before a2dp connection establishing. Register the same
  *                  SEP index repeatedly will overwrite the old one.
  *                  It is necessary to set BT_A2DP_USE_EXTERNAL_CODEC to y.
@@ -696,7 +875,14 @@ esp_err_t esp_a2d_source_register_stream_endpoint(uint8_t seid, const esp_a2d_mc
  *
  * @brief           De-initialize for A2DP source module. This function
  *                  should be called only after esp_bluedroid_enable() completes successfully,
- *                  and ESP_A2D_PROF_STATE_EVT with ESP_A2D_DEINIT_SUCCESS will reported to APP layer.
+ *                  and ESP_A2D_PROF_STATE_EVT with ESP_A2D_DEINIT_SUCCESS will be reported to the APP layer.
+ *
+ * @note            If an A2DP connection exists when this function is called, reporting of
+ *                  ESP_A2D_CONNECTION_STATE_EVT with ESP_A2D_CONNECTION_STATE_DISCONNECTED is not
+ *                  guaranteed. When this function returns ESP_OK, ESP_A2D_PROF_STATE_EVT with
+ *                  ESP_A2D_DEINIT_SUCCESS is reported.
+ *                  After that deinitialization event is reported, the protocol stack resources are released,
+ *                  and the disconnection event will not be reported afterwards.
  *
  * @return
  *                  - ESP_OK: success
@@ -738,6 +924,7 @@ esp_err_t esp_a2d_source_audio_data_send(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_au
  * @return
  *                  - ESP_OK: connect request is sent to lower layer successfully
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: if remote_bda is a NULL pointer
  *                  - ESP_FAIL: others
  *
  */
@@ -752,10 +939,54 @@ esp_err_t esp_a2d_source_connect(esp_bd_addr_t remote_bda);
  * @return
  *                  - ESP_OK: disconnect request is sent to lower layer
  *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: if remote_bda is a NULL pointer
+ *                  - ESP_FAIL: others
+ *
+ * @deprecated      Please use esp_a2d_source_disconnect_by_handle() instead.
+ */
+esp_err_t esp_a2d_source_disconnect(esp_bd_addr_t remote_bda)
+__attribute__((deprecated("Please use esp_a2d_source_disconnect_by_handle() instead")));
+
+/**
+ *
+ * @brief           Disconnect from the remote A2DP sink device identified by connection handle.
+ *                  This API must be called after esp_a2d_source_init() and before esp_a2d_source_deinit().
+ *
+ * @param[in]       conn_hdl: connection handle, reported in ESP_A2D_CONNECTION_STATE_EVT
+ *
+ * @note            If @p conn_hdl is not ESP_A2D_INVALID_CONN_HDL but does not match a
+ *                  connected A2DP peer, this function still returns ESP_OK and the
+ *                  request is then ignored. No further event is reported.
+ *
+ * @return
+ *                  - ESP_OK: disconnect request is sent to lower layer
+ *                  - ESP_ERR_INVALID_STATE: if bluetooth stack is not yet enabled
+ *                  - ESP_ERR_INVALID_ARG: @p conn_hdl is ESP_A2D_INVALID_CONN_HDL
  *                  - ESP_FAIL: others
  *
  */
-esp_err_t esp_a2d_source_disconnect(esp_bd_addr_t remote_bda);
+esp_err_t esp_a2d_source_disconnect_by_handle(esp_a2d_conn_hdl_t conn_hdl);
+
+/**
+ * @brief           Request A2DP audio packet counters for one source or sink stream.
+ *                  This call does not clear the counters. The result is reported in
+ *                  ESP_A2D_AUDIO_STATS_EVT from the BTC task.
+ *
+ * @note            Counting is performed only when CONFIG_BT_A2DP_AUDIO_STATS is enabled.
+ *                  An external-codec source is not counted: the callback status is
+ *                  ESP_ERR_NOT_SUPPORTED. After streaming stops or the link closes, the
+ *                  counters remain available until the next ESP_A2D_AUDIO_STATE_STARTED.
+ *
+ * @param[in]       conn_hdl: connection handle reported by the A2DP connection or audio-state callback
+ *
+ * @return
+ *                  - ESP_OK: request is sent. The callback carries the counters or an error status
+ *                  - ESP_ERR_INVALID_STATE: Bluetooth stack is not enabled
+ *                  - ESP_ERR_INVALID_ARG: conn_hdl is 0
+ *                  - ESP_ERR_NOT_SUPPORTED: CONFIG_BT_A2DP_AUDIO_STATS is disabled
+ *                  - ESP_FAIL: request could not be sent
+ */
+esp_err_t esp_a2d_get_audio_stats(esp_a2d_conn_hdl_t conn_hdl);
 
 #ifdef __cplusplus
 }

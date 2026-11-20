@@ -18,6 +18,13 @@ The legacy ``port_start_app_hook`` is deprecated and will be removed in ESP-IDF 
         return ESP_OK;
     }
 
+Sleep
+-----
+
+The sleep and low-power code (``esp_sleep.h``, light and deep sleep, sleep retention, etc.) has been moved out of the ``esp_hw_support`` component into a new ``esp_sleep`` component. The APIs are unchanged, and ``esp_hw_support`` lists ``esp_sleep`` as a public dependency, so existing projects do not need to be updated. New components using sleep APIs should add ``esp_sleep`` to their ``REQUIRES`` or ``PRIV_REQUIRES``.
+
+The sleep Kconfig options (``CONFIG_ESP_SLEEP_*``) keep their names, but the menu moved from *Component config* > *Hardware Settings* > *Sleep Config* to *Component config* > *Sleep Config*.
+
 OTA Updates
 -----------
 
@@ -46,3 +53,16 @@ Code Size Impact
 """""""""""""""""
 
 Enabling application rollback with automatic confirmation by default adds a small amount of code compared to the previous default (rollback disabled). Measured on :example:`system/ota/native_ota_example` for ESP32, the bootloader grows by approximately 80 bytes, and the application by approximately 350 bytes. The exact numbers depend on the target and application configuration.
+
+
+SPIRAM DMA Reserve Pool
+-----------------------
+
+When ``CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL`` is enabled, the reserved pool's capability priorities changed:
+
+- **Before**: medium priority for ``MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL``; low priority for ``MALLOC_CAP_DEFAULT``.
+- **After**: medium priority for ``MALLOC_CAP_DMA`` only; low priority for ``MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL``.
+
+``heap_caps_malloc(MALLOC_CAP_INTERNAL)`` no longer preferentially uses the reserve pool. Explicit ``MALLOC_CAP_DMA`` requests still do.
+
+With a non-zero ``CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL``, the internal-first attempt of ``malloc()`` now skips heaps that provide ``MALLOC_CAP_DEFAULT`` only at low priority (the reserve pool, and on some targets RTC RAM and SPM). These heaps are used only after PSRAM is exhausted.

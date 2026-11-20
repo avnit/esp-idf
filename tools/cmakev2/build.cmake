@@ -1064,6 +1064,11 @@ function(idf_build_generate_metadata)
     idf_build_get_property(gdbinit_files_prefix_map GDBINIT_FILES_PREFIX_MAP)
     __get_openocd_options(debug_arguments_openocd)
 
+    set(PROJECT_CROSS_COMPILING false)
+    if(CMAKE_CROSSCOMPILING)
+        set(PROJECT_CROSS_COMPILING true)
+    endif()
+
     if(NOT DEFINED ARG_OUTPUT_FILE)
         set(ARG_OUTPUT_FILE "${BUILD_DIR}/project_description.json")
     endif()
@@ -1471,6 +1476,35 @@ function(idf_check_bootloader_size binary)
     partition_table_add_check_bootloader_size_target("${binary}_check_size"
         DEPENDS "${binary_path}"
         BOOTLOADER_BINARY_PATH "${binary_path}")
+    add_dependencies("${binary}" "${binary}_check_size")
+endfunction()
+
+#[[
+.. cmakev2:function:: idf_check_tee_size
+
+    .. code-block:: cmake
+
+        idf_check_tee_size(<binary>)
+
+    *binary[in]*
+
+        Binary image target to which to add a TEE size check.  The
+        ``binary`` target is created by the :cmakev2:ref:`idf_build_binary` or
+        :cmakev2:ref:`idf_sign_binary` function.
+
+    Ensure that the TEE binary image fits within the TEE partition.  The file
+    path of the binary image should be stored in the ``BINARY_PATH`` property
+    of the ``binary`` target.
+#]]
+function(idf_check_tee_size binary)
+    get_target_property(binary_path ${binary} BINARY_PATH)
+    if(NOT binary_path)
+        idf_die("Binary target '${binary}' is missing 'BINARY_PATH' property.")
+    endif()
+
+    partition_table_add_check_tee_size_target("${binary}_check_size"
+        DEPENDS "${binary_path}"
+        TEE_BINARY_PATH "${binary_path}")
     add_dependencies("${binary}" "${binary}_check_size")
 endfunction()
 

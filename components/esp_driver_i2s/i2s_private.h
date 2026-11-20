@@ -220,6 +220,9 @@ struct i2s_channel_obj_t {
     uint32_t                total_slot;     /*!< Total slot number */
     i2s_destination_t       destination;    /*!< Data path destination (DMA memory path vs Bluetooth controller where supported) */
     i2s_clock_src_t         clk_src;        /*!< Clock source */
+#if SOC_I2S_SUPPORTS_APLL
+    bool                    apll_adjustable; /*!< Whether the current APLL acquisition is adjustable */
+#endif
     uint32_t                sclk_hz;        /*!< Source clock frequency */
     uint32_t                origin_mclk_hz; /*!< Original mclk frequency */
     uint32_t                curr_mclk_hz;   /*!< Current mclk frequency */
@@ -228,7 +231,7 @@ struct i2s_channel_obj_t {
     SemaphoreHandle_t       mutex;          /*!< Mutex semaphore for the channel operations */
     SemaphoreHandle_t       binary;         /*!< Binary semaphore for writing / reading / enabling / disabling */
 #if CONFIG_PM_ENABLE
-    esp_pm_lock_handle_t    pm_lock;        /*!< Power management lock, to avoid apb clock frequency changes while i2s is working */
+    esp_pm_lock_handle_t    pm_lock;        /*!< Power management lock held while the channel is enabled */
 #endif
     QueueHandle_t           msg_queue;      /*!< Message queue handler, used for transporting data between interrupt and read/write task */
     uint64_t                reserve_gpio_mask; /*!< The gpio mask that has been reserved by I2S */
@@ -358,15 +361,35 @@ esp_err_t i2s_alloc_dma_resources(i2s_chan_handle_t handle, uint32_t bufsize);
  */
 uint32_t i2s_get_buf_size(i2s_chan_handle_t handle, uint32_t data_bit_width, uint32_t dma_frame_num);
 
+typedef struct {
+    bool active;
+    bool frequency_changed;
+    bool adjustable;
+    uint32_t frequency_hz;
+} i2s_apll_operation_t;
+
 /**
- * @brief Get the frequency of the source clock
+ * @brief Resolve the frequency of an acquired source clock, configuring APLL when selected and permitted
  *
+ * @param handle        I2S channel handle
  * @param clk_src       clock source
+ * @param clk_src_adjustable Whether the clock source frequency can be adjusted
  * @param mclk_freq_hz  Expected mclk frequency in Hz
+ * @param operation     APLL side effects to finish after validating the I2S divider
+ * @param clk_freq_hz   Actual source clock frequency
  * @return
- *      - Actual source clock frequency
+ *      - ESP_OK: Source clock frequency obtained
+ *      - ESP_ERR_INVALID_ARG: Invalid source clock frequency
+ *      - ESP_ERR_INVALID_STATE: APLL resource conflict or access mode change
  */
-uint32_t i2s_get_source_clk_freq(i2s_clock_src_t clk_src, uint32_t mclk_freq_hz);
+esp_err_t i2s_resolve_source_clk_freq(i2s_chan_handle_t handle, i2s_clock_src_t clk_src,
+                                      bool clk_src_adjustable, uint32_t mclk_freq_hz,
+                                      i2s_apll_operation_t *operation, uint32_t *clk_freq_hz);
+
+/**
+ * @brief Finish an APLL operation after validating and applying an I2S clock configuration
+ */
+void i2s_apll_operation_finish(i2s_chan_handle_t handle, i2s_apll_operation_t *operation, bool success);
 
 /**
  * @brief Check gpio validity and attach to corresponding signal
@@ -430,6 +453,25 @@ void i2s_output_gpio_revoke(i2s_chan_handle_t handle, uint64_t gpio_mask);
  *      - ESP_ERR_NOT_FOUND     No available I2S port found
  */
 esp_err_t i2s_channel_change_port(i2s_chan_handle_t handle, int id);
+#endif
+
+#if CONFIG_PM_ENABLE
+/**
+ * @brief Check whether the clock source requires the APB frequency to remain fixed
+ *
+ * @param clk_src I2S clock source
+ * @return True if an APB frequency lock is required while the clock source is in use
+ */
+bool i2s_clk_src_requires_apb_lock(i2s_clock_src_t clk_src);
+
+/**
+ * @brief Select the power-management lock held while an I2S channel is enabled.
+ *
+ * A DMA buffer in PSRAM requires the maximum CPU frequency. A clock source
+ * which requires a fixed APB frequency uses an APB frequency lock.
+ * Other clock sources only need to be kept active by blocking light sleep.
+ */
+esp_pm_lock_type_t i2s_select_pm_lock_type(bool dma_buf_in_psram, i2s_clock_src_t clk_src);
 #endif
 
 #ifdef __cplusplus

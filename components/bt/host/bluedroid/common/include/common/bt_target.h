@@ -106,6 +106,9 @@
 #define BTC_AV_CA_INCLUDED          TRUE
 #define AVRC_CA_INCLUDED            TRUE
 #endif /* UC_BT_AVRCP_CT_COVER_ART_ENABLED */
+#if (UC_BT_A2DP_AUDIO_STATS == TRUE)
+#define BTC_A2DP_AUDIO_STATS        TRUE
+#endif
 #endif /* UC_BT_A2DP_ENABLED */
 
 #if (UC_BT_SPP_ENABLED == TRUE)
@@ -768,6 +771,10 @@
 #define BTC_AV_INCLUDED FALSE
 #endif
 
+#ifndef BTC_A2DP_AUDIO_STATS
+#define BTC_A2DP_AUDIO_STATS FALSE
+#endif
+
 #ifndef BTC_AV_CA_INCLUDED
 #define BTC_AV_CA_INCLUDED FALSE
 #endif
@@ -1057,6 +1064,12 @@
 #ifndef BT_DEFAULT_BUFFER_SIZE
 #define BT_DEFAULT_BUFFER_SIZE          (4096 + 16)
 #endif
+
+/* Largest L2CAP information payload the HCI fragmenter will reassemble.
+ * LE CoC receive MPS must not be advertised above this: a larger K-frame is
+ * dropped before credit accounting. */
+#define L2CAP_MAX_RX_PAYLOAD \
+    (BT_DEFAULT_BUFFER_SIZE - L2CAP_PKT_OVERHEAD - HCI_ACL_PREAMBLE_SIZE - BT_HDR_SIZE)
 
 #ifndef BT_SMALL_BUFFER_SIZE
 #define BT_SMALL_BUFFER_SIZE            660
@@ -1570,12 +1583,16 @@
 #define BTM_OOB_INCLUDED                TRUE
 #endif
 
-/* TRUE to include Sniff Subrating */
-#if (BTA_DM_PM_INCLUDED == TRUE)
+/* TRUE to include Sniff Subrating. Only when HID Host or HID Device is built in. */
+#if (BTA_DM_PM_INCLUDED == TRUE) && ((HID_HOST_INCLUDED == TRUE) || (HID_DEV_INCLUDED == TRUE))
+#ifndef BTM_SSR_INCLUDED
+#define BTM_SSR_INCLUDED                TRUE
+#endif
+#else
 #ifndef BTM_SSR_INCLUDED
 #define BTM_SSR_INCLUDED                FALSE
 #endif
-#endif /* BTA_DM_PM_INCLUDED */
+#endif
 
 /*************************
 ** End of Lisbon Features
@@ -2546,9 +2563,23 @@
 #define AVDT_NUM_LINKS              2
 #endif
 
-/* Number of simultaneous stream endpoints. */
+/* Number of A2DP sink connections that can be established at the same time. */
+#ifndef BTA_AV_NUM_SNK_CONN
+#define BTA_AV_NUM_SNK_CONN         UC_BT_A2DP_SINK_MAX_CONN
+#endif
+
+/* Number of stream endpoints registered per BTA AV stream control block. This is
+ * the number of codecs the local device exposes on a single stream, it must not be
+ * confused with AVDT_NUM_SEPS which sizes the AVDTP-wide stream endpoint pool. */
+#ifndef BTA_AV_SEPS_PER_STRS
+#define BTA_AV_SEPS_PER_STRS        UC_BT_A2DP_SEP_NUM_MAX
+#endif
+
+/* Number of simultaneous stream endpoints. Every BTA AV stream control block
+ * creates its own set of AVDTP stream endpoints, so the pool must hold the
+ * endpoints of all simultaneous connections. */
 #ifndef AVDT_NUM_SEPS
-#define AVDT_NUM_SEPS               UC_BT_A2DP_SEP_NUM_MAX
+#define AVDT_NUM_SEPS               (BTA_AV_SEPS_PER_STRS * BTA_AV_NUM_SNK_CONN)
 #endif
 
 /* Maximum number of peer SEPs accepted in AVDTP Discover results. */
@@ -2571,9 +2602,11 @@
 
 /* Number of transport channels setup by AVDT for all media streams
  * AVDT_NUM_CHANNELS * Number of simultaneous streams.
+ * At most one stream is open per link, so the number of simultaneous streams is
+ * bounded by AVDT_NUM_LINKS.
  */
 #ifndef AVDT_NUM_TC_TBL
-#define AVDT_NUM_TC_TBL             6
+#define AVDT_NUM_TC_TBL             (AVDT_NUM_LINKS * AVDT_NUM_CHANNELS)
 #endif
 
 /* Maximum size in bytes of the codec capabilities information element. */
@@ -2703,6 +2736,11 @@
 /* The maximum number of simultaneous GAP L2CAP connections. */
 #ifndef GAP_MAX_CONNECTIONS
 #define GAP_MAX_CONNECTIONS         10 // 30
+#endif
+
+/* Drop further GAP RX payload once this many bytes are queued on one connection. */
+#ifndef GAP_RX_QUEUE_HIGH_WATERMARK
+#define GAP_RX_QUEUE_HIGH_WATERMARK (L2CAP_MTU_SIZE * 10)
 #endif
 
 /* keep the raw data received from SDP server in database. */
@@ -2863,9 +2901,19 @@
 #define AVCT_NUM_LINKS              2
 #endif
 
-/* Number of simultaneous AVCTP connections. */
+/* Number of simultaneous AVCTP connection control blocks (CCBs).
+ *
+ * BTA AV keeps a global ACP listener from A2DP registration, then allocates
+ * another ACP CCB when each AVDT signaling channel comes up, and may still
+ * open an INT CCB after AVRCP SDP. Two peers therefore need:
+ *   1 global ACP + N per-link ACP + N INT
+ * plus one spare slot, which is (AVCT_NUM_LINKS * 2 + 2). AVCT_NUM_LINKS is
+ * fixed at 2, so this is 6 in every build, including a single sink connection.
+ * The previous CCB pool was the literal 3 (the old RCB pool was
+ * BTA_AV_NUM_STRS + 2 = 4). Three CCBs overflow on the second peer
+ * ("Out of ccbs"). */
 #ifndef AVCT_NUM_CONN
-#define AVCT_NUM_CONN               3
+#define AVCT_NUM_CONN               (AVCT_NUM_LINKS * 2 + 2)
 #endif
 
 /******************************************************************************

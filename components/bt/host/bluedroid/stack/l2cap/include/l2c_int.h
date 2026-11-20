@@ -29,6 +29,7 @@
 #include "stack/btm_api.h"
 #include "stack/l2c_api.h"
 #include "stack/l2cdefs.h"
+#include "hci/hci_internals.h"
 #include "osi/list.h"
 #include "osi/fixed_queue.h"
 
@@ -38,12 +39,18 @@
 #define L2CAP_LE_MIN_MTU            23
 #define L2CAP_LE_MIN_MPS            23
 #define L2CAP_LE_MAX_MPS            65533
+/* Advertise at most what the HCI fragmenter will reassemble. Peer MPS may
+ * still be up to L2CAP_LE_MAX_MPS; that value is their receive limit. */
 #define L2CAP_LE_CLAMP_MPS(m) \
     ((UINT16)(((m) < L2CAP_LE_MIN_MPS) ? L2CAP_LE_MIN_MPS : \
-     (((m) > L2CAP_LE_MAX_MPS) ? L2CAP_LE_MAX_MPS : (m))))
+     (((m) > L2CAP_MAX_RX_PAYLOAD) ? L2CAP_MAX_RX_PAYLOAD : (m))))
 /* Enhanced Credit Based Flow Control minimums (Core Spec Vol 3 Part A 4.25). */
 #define L2CAP_LE_ECFC_MIN_MTU        64
 #define L2CAP_LE_ECFC_MIN_MPS        64
+_Static_assert(L2CAP_MAX_RX_PAYLOAD >= L2CAP_LE_ECFC_MIN_MPS,
+               "HCI reassembly cap is below the ECFC minimum MPS");
+_Static_assert(L2CAP_MAX_RX_PAYLOAD <= L2CAP_LE_MAX_MPS,
+               "HCI reassembly cap exceeds the LE MPS spec maximum");
 #define L2CAP_LE_MIN_CREDIT         0
 #define L2CAP_LE_MAX_CREDIT         65535
 #define L2CAP_LE_DEFAULT_MTU        512
@@ -651,6 +658,8 @@ extern void     l2c_process_held_packets (BOOLEAN timed_out);
 */
 extern tL2C_LCB *l2cu_allocate_lcb (BD_ADDR p_bd_addr, BOOLEAN is_bonding, tBT_TRANSPORT transport);
 extern BOOLEAN  l2cu_start_post_bond_timer (UINT16 handle);
+extern void     l2cu_return_tx_credits (tL2C_LCB *p_lcb);
+extern void     l2cu_flush_link_xmit_data_q (tL2C_LCB *p_lcb);
 extern void     l2cu_release_lcb (tL2C_LCB *p_lcb);
 extern tL2C_LCB *l2cu_find_lcb_by_bd_addr (BD_ADDR p_bd_addr, tBT_TRANSPORT transport);
 extern tL2C_LCB *l2cu_find_lcb_by_handle (UINT16 handle);
@@ -678,7 +687,7 @@ extern void     l2cu_send_peer_connect_req (tL2C_CCB *p_ccb);
 extern void     l2cu_send_peer_connect_rsp (tL2C_CCB *p_ccb, UINT16 result, UINT16 status);
 extern void     l2cu_send_peer_config_req (tL2C_CCB *p_ccb, tL2CAP_CFG_INFO *p_cfg);
 extern void     l2cu_send_peer_config_rsp (tL2C_CCB *p_ccb, tL2CAP_CFG_INFO *p_cfg);
-extern void     l2cu_send_peer_config_rej (tL2C_CCB *p_ccb, UINT8 *p_data, UINT16 data_len, UINT16 rej_len);
+extern void     l2cu_send_peer_config_rej (tL2C_CCB *p_ccb, UINT8 *p_data, UINT16 data_len, UINT16 rej_len, UINT16 flags);
 extern void     l2cu_send_peer_disc_req (tL2C_CCB *p_ccb);
 extern void     l2cu_send_peer_disc_rsp (tL2C_LCB *p_lcb, UINT8 remote_id, UINT16 local_cid, UINT16 remote_cid);
 extern void     l2cu_send_peer_echo_req (tL2C_LCB *p_lcb, UINT8 *p_data, UINT16 data_len);
@@ -958,6 +967,14 @@ extern UINT32 CalConnectParamTimeout(tL2C_LCB *p_lcb);
 
 #endif
 extern void l2cu_process_fixed_disc_cback (tL2C_LCB *p_lcb);
+
+#if (BT_CLASSIC_BQB_INCLUDED == TRUE)
+BOOLEAN l2cap_bqb_cfg_hint_rej_get(void);
+BOOLEAN l2cap_bqb_hide_fixed_chnl_get(void);
+#endif
+#if (BT_SDP_BQB_INCLUDED == TRUE)
+BOOLEAN l2cap_bqb_ertm_mode_included_get(void);
+#endif
 
 #ifdef __cplusplus
 }

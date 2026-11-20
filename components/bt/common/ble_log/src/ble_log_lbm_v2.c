@@ -12,6 +12,7 @@
 #include "ble_log_lbm_v2.h"
 #include "ble_log_task_registry.h"
 #include "ble_log_rt.h"
+#include "ble_log_sync.h"
 
 #include "esp_timer.h"
 #include "esp_chip_info.h"
@@ -650,6 +651,18 @@ void ble_log_pool_finish_frame(ble_log_prph_trans_t *trans, uint16_t payload_len
     }
 }
 
+BLE_LOG_IRAM_ATTR BLE_LOG_STATIC bool ble_log_writer_acquire(void)
+{
+    /* Rejected calls must leave no reference if their task is deleted. */
+    BLE_LOG_ENTER_CRITICAL();
+    bool enabled = BLE_LOG_ATOMIC_LOAD_ACQUIRE(lbm_enabled);
+    if (enabled) {
+        BLE_LOG_REF_COUNT_ACQUIRE_SEQ_CST(&lbm_ref_count);
+    }
+    BLE_LOG_EXIT_CRITICAL();
+    return enabled;
+}
+
 /* ---------------------------------------------- */
 /*     CLAIM / COMMIT INTERFACE (holds lock)      */
 /* ---------------------------------------------- */
@@ -667,7 +680,7 @@ uint8_t *ble_log_claim(ble_log_src_t src_code, size_t max_len,
     }
     *handle = UINT32_MAX;
 
-    if (!ble_log_ref_count_try_acquire(&lbm_ref_count, &lbm_enabled)) {
+    if (!ble_log_writer_acquire()) {
         return NULL;
     }
 
@@ -830,9 +843,45 @@ exit:
     return false;
 }
 
+bool ble_log_lbm_wait_writers(uint32_t caller_refs)
+{
+    TickType_t start_tick = xTaskGetTickCount();
+    bool writers_drained = false;
+    while (!writers_drained) {
+        if (BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) <= caller_refs) {
+#if CONFIG_BLE_LOG_PRPH_TEST
+            if (caller_refs && ble_log_test_flush_drain_between_loads_hook) {
+                ble_log_test_flush_drain_between_loads_hook();
+            }
+#endif
+            if (BLE_LOG_ATOMIC_LOAD_ACQUIRE(g_pool.waiting_task_count) == 0) {
+                /* The refcount and the waiter count are two separate
+                 * loads: a writer waking between them re-acquires its
+                 * reference BEFORE unregistering, so a zero waiter count
+                 * alone is not a drain. The SC fence pairs with that
+                 * re-acquire: once this load has observed the unregister,
+                 * the re-read must observe the re-acquired reference. */
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                writers_drained =
+                    BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) <= caller_refs;
+            }
+        }
+        if (writers_drained) {
+            break;
+        }
+        ble_log_pool_wake_all();
+        if ((xTaskGetTickCount() - start_tick) >= BLE_LOG_WAIT_TIMEOUT_TICKS) {
+            BLE_LOG_CONSOLE("@EW: Timed out waiting for BLE Log writers\n");
+            return false;
+        }
+        vTaskDelay(1);
+    }
+    return true;
+}
+
 void ble_log_lbm_begin_deinit(void)
 {
-    /* Serialize both producer-gate closes with enable and flush restore. */
+    /* Serialize gate closure with writer admission and enable. */
     BLE_LOG_ENTER_CRITICAL();
     ble_log_lbm_disable();
     BLE_LOG_ATOMIC_STORE_SEQ_CST(lbm_inited, false);
@@ -843,30 +892,8 @@ void ble_log_lbm_begin_deinit(void)
      * blocks, so this drain is immediate. */
     ble_log_task_registry_begin_deinit();
 
-    /* Wake any blocked task writers and wait until BOTH the reference count
-     * and the waiting-task count drain to zero. Blocked writers hold no
-     * reference while parked, so waiting on ref_count alone could free the
-     * pool while a woken task still touches it (use-after-free). The two
-     * counters are read separately: a writer waking between the loads
-     * re-acquires its reference before unregistering, so a zero waiter
-     * count alone is not a drain. The SC fence pairs with that acquire:
-     * once the waiter load has observed the unregister, the re-read below
-     * must observe the re-acquired reference. */
-    TickType_t ticks_waited = 0;
-    while (true) {
-        bool drained = false;
-        if (BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) == 0) {
-            if (BLE_LOG_ATOMIC_LOAD_ACQUIRE(g_pool.waiting_task_count) == 0) {
-                __atomic_thread_fence(__ATOMIC_SEQ_CST);
-                drained = BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) == 0;
-            }
-        }
-        if (drained) {
-            break;
-        }
-        ble_log_pool_wake_all();
-        vTaskDelay(1);
-        BLE_LOG_ASSERT(ticks_waited++ < BLE_LOG_WAIT_TIMEOUT_TICKS);
+    while (!ble_log_lbm_wait_writers(0)) {
+        BLE_LOG_ASSERT(false);
     }
 }
 
@@ -977,6 +1004,9 @@ bool ble_log_internal_snapshot(uint16_t reason_flags,
                                const ble_log_ts_info_t *ts_info,
                                bool wait_for_transport)
 {
+    if (ts_info == NULL && !(reason_flags & BLE_LOG_SNAPSHOT_REASON_PERIODIC)) {
+        return false;
+    }
 #if CONFIG_BLE_LOG_PRPH_TEST
     if ((reason_flags & BLE_LOG_SNAPSHOT_REASON_INIT) &&
             ble_log_test_init_snapshot_before_acquire_hook) {
@@ -992,10 +1022,6 @@ bool ble_log_internal_snapshot(uint16_t reason_flags,
         goto failed;
     }
 
-    /* The caller sampled the clocks (with or without a sync IO toggle)
-     * before any dedicated-buffer drain or wait; the frame timestamp is
-     * that sample's esp_ts. */
-    uint32_t timestamp = ts_info->esp_ts;
     TickType_t start_tick = xTaskGetTickCount();
     for (;;) {
         if (BLE_LOG_CAS_ACQUIRE(&internal_trans->atomic_lock)) {
@@ -1015,6 +1041,17 @@ bool ble_log_internal_snapshot(uint16_t reason_flags,
         vTaskDelay(1);
     }
 
+    /* Serialize ID allocation before the periodic sample/marker, so a
+     * concurrent FLUSH cannot change the ID transmitted on the sync pin. */
+    uint32_t frame_sn = BLE_LOG_GET_GLOBAL_SN();
+    uint32_t anchor_count = BLE_LOG_GET_ANCHOR_COUNT();
+    ble_log_ts_info_t periodic_sample;
+    if (ts_info == NULL) {
+        ble_log_sync_sample_anchor(&periodic_sample, anchor_count);
+        ts_info = &periodic_sample;
+    }
+    uint32_t timestamp = ts_info->esp_ts;
+
     internal_snapshot.reason_flags = reason_flags;
     internal_snapshot.ts.io_level = ts_info->io_level;
     internal_snapshot.ts.lc_ts = ts_info->lc_ts;
@@ -1028,12 +1065,6 @@ bool ble_log_internal_snapshot(uint16_t reason_flags,
         (uint8_t)BLE_LOG_ATOMIC_LOAD_RELAXED(g_pool.inflight_peak);
     ble_log_snapshot_stats(internal_snapshot.stats);
 
-    /* Only a snapshot that acquired its transport consumes a Global SN.
-     * Busy snapshots are not in the core loss statistics; their gaps belong
-     * exclusively to anchor_count. The transport lock serializes successful
-     * snapshots, so no extra critical section is needed for these counters. */
-    uint32_t frame_sn = BLE_LOG_GET_GLOBAL_SN();
-    uint32_t anchor_count = BLE_LOG_GET_ANCHOR_COUNT();
     for (unsigned i = 0; i < sizeof(internal_snapshot.anchor_count); i++) {
         internal_snapshot.anchor_count[i] = (uint8_t)(anchor_count >> (8U * i));
     }
@@ -1186,6 +1217,23 @@ bool ble_log_enable(bool enable)
     return true;
 }
 
+void ble_log_pause(void)
+{
+    /* Lifecycle calls are serialized; share the lock with writer admission. */
+    BLE_LOG_ENTER_CRITICAL();
+    if (!BLE_LOG_ATOMIC_LOAD_ACQUIRE(lbm_inited)) {
+        BLE_LOG_EXIT_CRITICAL();
+        return;
+    }
+    ble_log_lbm_disable();
+    BLE_LOG_EXIT_CRITICAL();
+
+    /* Keep waiting if assertions are disabled; live writers cannot be deleted. */
+    while (!ble_log_lbm_wait_writers(0)) {
+        BLE_LOG_ASSERT(false);
+    }
+}
+
 void ble_log_flush(void)
 {
     BLE_LOG_ENTER_CRITICAL();
@@ -1200,38 +1248,12 @@ void ble_log_flush(void)
         goto done;
     }
 
+    BLE_LOG_ENTER_CRITICAL();
     bool lbm_enabled_copy = BLE_LOG_ATOMIC_LOAD_ACQUIRE(lbm_enabled);
     ble_log_lbm_disable();
-    TickType_t start_tick = xTaskGetTickCount();
-    bool writers_drained = false;
-    while (!writers_drained) {
-        if (BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) <= 1) {
-#if CONFIG_BLE_LOG_PRPH_TEST
-            if (ble_log_test_flush_drain_between_loads_hook) {
-                ble_log_test_flush_drain_between_loads_hook();
-            }
-#endif
-            if (BLE_LOG_ATOMIC_LOAD_ACQUIRE(g_pool.waiting_task_count) == 0) {
-                /* The refcount and the waiter count are two separate
-                 * loads: a writer waking between them re-acquires its
-                 * reference BEFORE unregistering, so a zero waiter count
-                 * alone is not a drain. The SC fence pairs with that
-                 * re-acquire: once this load has observed the unregister,
-                 * the re-read must observe the re-acquired reference. */
-                __atomic_thread_fence(__ATOMIC_SEQ_CST);
-                writers_drained =
-                    BLE_LOG_ATOMIC_LOAD_SEQ_CST(lbm_ref_count) <= 1;
-            }
-        }
-        if (writers_drained) {
-            break;
-        }
-        ble_log_pool_wake_all();
-        if ((xTaskGetTickCount() - start_tick) >= BLE_LOG_WAIT_TIMEOUT_TICKS) {
-            BLE_LOG_CONSOLE("@EW: Timed out waiting for BLE Log writers\n");
-            goto restore;
-        }
-        vTaskDelay(1);
+    BLE_LOG_EXIT_CRITICAL();
+    if (!ble_log_lbm_wait_writers(1)) {
+        goto restore;
     }
 
 #if BLE_LOG_UART_REDIR_ENABLED
@@ -1247,12 +1269,12 @@ void ble_log_flush(void)
     /* One-shot FLUSH snapshot: sample after the pool drained so the clocks
      * reflect the flush completion; no sync IO toggle (periodic flow only). */
     ble_log_ts_info_t ts_info;
-    ble_log_rt_ts_sample(&ts_info, false);
+    ble_log_sync_sample(&ts_info);
     if (!ble_log_internal_snapshot(BLE_LOG_SNAPSHOT_REASON_FLUSH, &ts_info, true)) {
         goto restore;
     }
 
-    start_tick = xTaskGetTickCount();
+    TickType_t start_tick = xTaskGetTickCount();
     while (BLE_LOG_ATOMIC_LOAD_ACQUIRE(internal_trans->state) !=
            BLE_LOG_TRANS_STATE_FREE) {
         (void)ble_log_rt_drain();
@@ -1298,7 +1320,7 @@ bool ble_log_write_hex(ble_log_src_t src_code, const uint8_t *addr, size_t len)
         return false;
     }
 
-    if (!ble_log_ref_count_try_acquire(&lbm_ref_count, &lbm_enabled)) {
+    if (!ble_log_writer_acquire()) {
         return false;
     }
     /* One Global SN per attempt, consumed before the length and pool checks
@@ -1352,7 +1374,7 @@ void ble_log_write_hex_ll(uint32_t len, const uint8_t *addr,
         return;
     }
 
-    if (!ble_log_ref_count_try_acquire(&lbm_ref_count, &lbm_enabled)) {
+    if (!ble_log_writer_acquire()) {
         return;
     }
 
@@ -1417,8 +1439,10 @@ void ble_log_dump_to_console(void)
 
     BLE_LOG_ENTER_CRITICAL();
     BLE_LOG_CONSOLE("[BLE_LOG_DUMP_START:\n");
-    for (int id = 0; id < BLE_LOG_POOL_TRANS_CNT; id++) {
-        ble_log_prph_trans_t *trans = g_pool.trans[id];
+    /* Include the last snapshot even after recycle resets its pos to zero. */
+    for (int id = 0; id <= BLE_LOG_POOL_TRANS_CNT; id++) {
+        ble_log_prph_trans_t *trans = id == BLE_LOG_POOL_TRANS_CNT ?
+                                     internal_trans : g_pool.trans[id];
         BLE_LOG_FEED_WDT();
         for (int k = 0; k < trans->size; k++) {
             BLE_LOG_CONSOLE("%02x ", trans->buf[k]);

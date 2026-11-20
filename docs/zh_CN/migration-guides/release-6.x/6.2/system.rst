@@ -18,6 +18,13 @@ FreeRTOS
         return ESP_OK;
     }
 
+睡眠
+----
+
+睡眠及低功耗相关代码（``esp_sleep.h``、Light-sleep 和 Deep-sleep、睡眠保留等）已从 ``esp_hw_support`` 组件移至新的 ``esp_sleep`` 组件。API 保持不变，且 ``esp_hw_support`` 已将 ``esp_sleep`` 列为公共依赖项，因此现有项目无需修改。使用睡眠 API 的新组件应将 ``esp_sleep`` 添加到 ``REQUIRES`` 或 ``PRIV_REQUIRES`` 中。
+
+睡眠相关的 Kconfig 选项（``CONFIG_ESP_SLEEP_*``）名称保持不变，但其菜单已从 *Component config* > *Hardware Settings* > *Sleep Config* 移至 *Component config* > *Sleep Config*。
+
 OTA 更新
 --------
 
@@ -46,3 +53,16 @@ OTA 更新
 """"""""""""
 
 与此前的默认配置（禁用回滚）相比，默认启用自动确认的应用程序回滚功能会略微增加代码大小。在 ESP32 上测试 :example:`system/ota/native_ota_example` 示例，引导加载程序大约增加 80 字节，应用程序大约增加 350 字节。具体数值因目标芯片和应用配置而异。
+
+
+SPIRAM DMA 预留池
+-----------------
+
+启用 ``CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL`` 时，预留池的能力优先级调整为：
+
+- **调整前**：中优先级 ``MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL``；低优先级 ``MALLOC_CAP_DEFAULT``。
+- **调整后**：中优先级 ``MALLOC_CAP_DMA``；低优先级 ``MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL``。
+
+因此 ``heap_caps_malloc(MALLOC_CAP_INTERNAL)`` 不再优先从预留池分配；显式 ``MALLOC_CAP_DMA`` 请求仍会优先使用预留池。
+
+当 ``CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`` 为非 0 值时，``malloc()`` 优先尝试内部内存的那一轮现在会跳过仅以低优先级提供 ``MALLOC_CAP_DEFAULT`` 的堆（预留池，以及部分芯片上的 RTC RAM 和 SPM）。这些堆仅在 PSRAM 耗尽后才会被使用。

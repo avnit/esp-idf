@@ -17,7 +17,7 @@ BR/EDR 控制器功能配置
 
 .. note::
 
-   使用 ESP-Bluedroid 且使能 HFP 时，若 :ref:`CONFIG_BT_CTRL_BR_EDR_MAX_SYNC_CONN` 为 ``0``，系统会将实际 SCO/eSCO 连接数设为 ``1``。详见 :component_file:`bt/porting_btdm/controller/bredr/include/bredr_user_cfg.h`。
+    使用 ESP-Bluedroid 且使能 HFP 时，:ref:`CONFIG_BT_CTRL_BR_EDR_MAX_SYNC_CONN` 将使用 ``1`` 作为默认值，范围将限定为  ``1`` 到 ``3``，这是因为 HFP 需求至少一路 SCO/eSCO 连接。
 
 在 BR/EDR 已使能（``BR/EDR Only`` 或 ``Dual Mode``）时，Inquiry、ACL 建链、配对、加密、Sniff、角色切换、Scan/Page、AFH、EIR 及信息查询等标准命令无需下方可选功能选项即可使用。
 
@@ -145,6 +145,9 @@ HCI 名称与 Opcode 遵循 Bluetooth Core Specification。表中标准命令以
        | ``SYNC_RX_BUF_NB_PER_LINK`` 为每条链路的平均 RX buffer 数目（静态 + 动态）。若静态 RX buffer 少于 ``SYNC_RX_BUF_NB_PER_LINK`` × 当前 sync 链路数，则会随链路增减动态扩缩 RX pool。设为 ``0`` 可禁用动态 sync RX buffer。
    * - ``CONFIG_BT_CTRL_BR_EDR_SCO_DATA_PATH_HCI``
      - SCO/eSCO 默认数据通路。目前仅支持 HCI；PCM/I2S 路由尚不可用。
+   * - :ref:`CONFIG_BT_CTRL_BR_EDR_RS_MAX_SLOT_RESTORE_EN`
+     - | 在 role switch 之后，将 TX max slots 和 RX max slots 恢复为切换前的值。默认使能。
+       | Bluetooth Core Specification 要求 role switch 后重置 max slots，再由双方重新协商，因此控制器主动恢复属于非标行为。蓝牙认证时需关闭。使能 :ref:`CONFIG_BT_CLASSIC_BQB_ENABLED` 时，本选项默认关闭。
    * - | :ref:`CONFIG_BT_CTRL_BR_EDR_TX_CCA_ENABLED`
        | + :ref:`CONFIG_BT_CTRL_BR_EDR_CCA_RSSI_THRESH`
      - TX Clear Channel Assessment。使能后，若检测到的信号强度高于 CCA 阈值（单位：-1 dBm），控制器可取消本次发送。无独立 HCI 命令。
@@ -156,6 +159,11 @@ HCI 名称与 Opcode 遵循 Bluetooth Core Specification。表中标准命令以
      - | ACL、Page、Page Scan、Inquiry Scan 的默认发射功率 (dBm)。
        | 芯片实际支持的发射功率范围可通过函数 :cpp:func:`esp_bredr_tx_power_range_get` 获取；超出该范围的配置会被拒绝。
        | ACL 链路功率可随对端 LMP 功率控制请求调整。ACL 初始功率继承自 ``TX_PWR_PAGE`` (Central) 或 ``TX_PWR_PSCAN`` (Peripheral)，建议将二者配置在 ACL 最小/最大范围内。
+   * - :ref:`CONFIG_BT_CTRL_BR_EDR_DYNAMIC_TX_PWR_EN`
+     - | 动态修改默认 ACL 发射功率，接口为 :cpp:func:`esp_bredr_acl_dft_tx_power_range_set` 与 :cpp:func:`esp_bredr_acl_dft_tx_power_range_get`，参数单位为 dBm。
+       | 可用范围通过 :cpp:func:`esp_bredr_tx_power_range_get` 获取，传入超出该范围的值会被拒绝。
+       | 与 :ref:`CONFIG_BT_CLASSIC_ENABLE_POWER_CTRL_VSC` 互斥，后者使能时本选项不可选。
+       | 调用 :cpp:func:`esp_bredr_acl_dft_tx_power_range_set` 之后，``HCI_Reset`` 不会把默认 ACL 发射功率恢复为之前的值，仍保留该 API 设置的范围。
    * - :ref:`CONFIG_BT_CTRL_BR_EDR_TX_PWR_APB`
      - APB 默认发射功率。需使能 :ref:`CONFIG_BT_CTRL_BR_EDR_APB_EN`。
    * - | :ref:`CONFIG_BT_CTRL_BR_EDR_TX_PWR_CPB`
