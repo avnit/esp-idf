@@ -145,6 +145,8 @@ MM_SYNC_DOCS = ['api-reference/system/mm_sync.rst']
 
 CACHE_CNT_DOCS = ['api-reference/system/cache_cnt.rst']
 
+VDDBAT_PROTECT_DOCS = ['api-reference/system/vddbat_protect.rst']
+
 CAMERA_DOCS = ['api-reference/peripherals/camera_driver.rst']
 
 BITSCRAMBLER_DOCS = ['api-reference/peripherals/bitscrambler.rst']
@@ -288,6 +290,8 @@ PPA_DOCS = ['api-reference/peripherals/ppa.rst']
 
 QEMU_DOCS = ['api-guides/tools/qemu.rst']
 
+ESP_EMU_DOCS = ['api-guides/tools/esp-emu.rst']
+
 ESP_TEE_DOCS = [
     'security/tee/index.rst',
     'security/tee/tee.rst',
@@ -392,6 +396,7 @@ conditional_include_dict = {
     'SOC_PSRAM_DMA_CAPABLE': MM_SYNC_DOCS,
     'SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE': MM_SYNC_DOCS,
     'SOC_CACHE_CNT_SUPPORTED': CACHE_CNT_DOCS,
+    'SOC_VDDBAT_PROTECT_SUPPORTED': VDDBAT_PROTECT_DOCS,
     'SOC_CLK_TREE_SUPPORTED': CLK_TREE_DOCS,
     'SOC_UART_SUPPORTED': UART_DOCS,
     'SOC_UHCI_SUPPORTED': UHCI_DOCS,
@@ -466,6 +471,12 @@ conditional_include_dict = {
     'esp32s31': ESP32S31_DOCS,
     'esp32p4': ESP32P4_DOCS,
 }
+
+# The emulator supports a different set of chips than QEMU, so its documentation page is managed
+# separately and added to its own target set.
+ESP_EMU_TARGETS = ['esp32c3', 'esp32c5', 'esp32c6', 'esp32h2', 'esp32p4', 'esp32s3', 'esp32s31']
+for _esp_emu_target in ESP_EMU_TARGETS:
+    conditional_include_dict[_esp_emu_target] = conditional_include_dict[_esp_emu_target] + ESP_EMU_DOCS
 
 extensions += [  # noqa: F405
     'sphinxcontrib.mermaid',
@@ -582,6 +593,9 @@ def conf_setup(app, config):
 
     if config.idf_target in QEMU_TARGETS:
         app.tags.add('TARGET_SUPPORT_QEMU')
+
+    if config.idf_target in ESP_EMU_TARGETS:
+        app.tags.add('TARGET_SUPPORT_ESP_EMU')
 
     if config.idf_target in ESP_TEE_TARGETS:
         app.tags.add('TARGET_SUPPORT_ESP_TEE')

@@ -4,14 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Memory of domains that the tests allocate, map and free */
+/* Helpers that map and free the memory of test domains, load programs and run the programs on separate tasks */
 
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_privilege_umode_domain.h"
+
+/* Priority of the test task. The test task preempts the tasks that the tests create one level below, and those tasks
+ * run above the idle task. */
+#define TEST_MAIN_TASK_PRIO 6
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +64,53 @@ esp_err_t test_domain_destroy(esp_privilege_umode_domain_handle_t domain);
  *      - Other. The error of a domain function or of umode_elf_load(). Nothing is left allocated
  */
 esp_err_t test_domain_load_app(const uint8_t *elf, size_t size, esp_privilege_umode_domain_handle_t *domain);
+
+/**
+ * @brief Like test_domain_load_app(), but allocates the program and its stack with the heap capabilities caps
+ *
+ * With caps 0, it allocates as test_domain_load_app() does.
+ */
+esp_err_t test_domain_load_app_caps(const uint8_t *elf, size_t size, uint32_t caps, esp_privilege_umode_domain_handle_t *domain);
+
+/** Memory that the caller owns, mapped into a domain by test_domain_load_app_with() */
+typedef struct {
+    uint32_t address;     /**< Virtual address */
+    void *memory;         /**< Page-aligned memory. The caller frees it, if needed, after the domain is destroyed */
+    size_t size;          /**< Size in bytes, a multiple of the page size */
+    uint32_t permissions; /**< ESP_PRIVILEGE_UMODE_DOMAIN_READ and so on */
+} test_region_t;
+
+/**
+ * @brief Like test_domain_load_app_caps(), and also maps the regions before the domain is finalized
+ */
+esp_err_t test_domain_load_app_with(const uint8_t *elf, size_t size, uint32_t caps, const test_region_t *regions,
+                                    size_t region_count, esp_privilege_umode_domain_handle_t *domain);
+
+/** Task that runs a program once, and the result of the run */
+typedef struct {
+    esp_privilege_umode_domain_handle_t domain; /*!< Domain to run */
+    uint32_t selector;                          /*!< First argument of the run */
+    uint32_t arg;                               /*!< Second argument of the run */
+    esp_privilege_umode_domain_result_t result; /*!< Result of the run, valid after the run ended */
+    esp_err_t err;                              /*!< Return value of esp_privilege_umode_domain_run() */
+    TaskHandle_t task;                          /*!< Task that runs the program */
+    SemaphoreHandle_t done;                     /*!< Given when the run ended */
+} test_runner_t;
+
+/**
+ * @brief Start a task that runs the program once
+ *
+ * @param[in,out] runner Runner, with the domain and the arguments of the run. Must be in static storage, because the
+ *                    task writes the result into it.
+ * @param[in] core Core of the task, or tskNO_AFFINITY for any core
+ */
+void test_runner_start(test_runner_t *runner, BaseType_t core);
+
+/**
+ * @brief Wait up to 5 s for the run to end, delete the task, and check that esp_privilege_umode_domain_run() returned
+ * ESP_OK
+ */
+void test_runner_wait(test_runner_t *runner);
 
 #ifdef __cplusplus
 }

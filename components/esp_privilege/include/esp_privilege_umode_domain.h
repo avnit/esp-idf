@@ -46,24 +46,38 @@ typedef struct esp_privilege_umode_domain *esp_privilege_umode_domain_handle_t;
 /** Page size. Virtual addresses, and the addresses and sizes of mapped memory, are multiples of it. */
 #define ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE RISCV_SV32_PAGE_SIZE
 
-/** Highest end of mapped memory, as a virtual address, which is 0xfffff000. The page of
- *  ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE bytes at this address is reserved, because the entry function returns to it. */
-#define ESP_PRIVILEGE_UMODE_DOMAIN_ADDRESS_LIMIT (0u - ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE)
+/** Highest end of mapped memory, as a virtual address, which is 0xffffe000. The two pages of
+ *  ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE bytes above this address are reserved. The entry function returns to the upper
+ *  page. The lower page stays unmapped, so that code that runs past the end of the highest mapped page raises an
+ *  exception. */
+#define ESP_PRIVILEGE_UMODE_DOMAIN_ADDRESS_LIMIT (0u - 2 * ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE)
 #endif /* CONFIG_IDF_TARGET_ARCH_RISCV */
 
-/** Entry point and initial register values of the domain code, in virtual addresses */
+/** Entry point and stack of the domain code, in virtual addresses */
 typedef struct {
     uint32_t entry;          /**< Address of the entry function. Must be executable and 2-byte aligned, as RISC-V instructions are. */
-    uint32_t stack;          /**< Lowest address of the stack. Must be 16-byte aligned, as the RISC-V calling convention requires. */
+    uint32_t stack;          /**< Lowest address of the stack. Must be a multiple of
+                                  ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE. The page below must be unmapped or mapped
+                                  without ESP_PRIVILEGE_UMODE_DOMAIN_WRITE, so that a stack overflow raises an
+                                  exception. */
     uint32_t stack_size;     /**< Stack size in bytes. Must be a nonzero multiple of 16, so that the top of the stack is 16-byte aligned, as the RISC-V calling convention requires. */
-    uint32_t global_pointer; /**< Initial gp value. */
-    uint32_t thread_pointer; /**< Initial tp value. */
 } esp_privilege_umode_domain_entry_t;
 
 /** Reason why a run of the domain code ended */
 typedef enum {
-    ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_RETURN, /**< The entry function returned. */
+    ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_RETURN, /**< The entry function returned, or the domain code executed the exit ECALL
+                                                 (ESP_PRIVILEGE_ECALL_EXIT). */
+    ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_FAULT,  /**< The domain code raised an exception. */
 } esp_privilege_umode_domain_exit_reason_t;
+
+/** Data of an exception that ended a run of the domain code */
+typedef struct {
+    uint32_t cause;    /**< Exception cause, numbered as in the RISC-V specification. */
+    uint32_t tval;     /**< Trap value, such as the faulting address. */
+    uint32_t pc;       /**< Program counter of the domain code at the exception. */
+    uint32_t regs[32]; /**< Registers x0 to x31 of the domain code at the exception, where regs[0] is 0 and regs[2] is
+                            the stack pointer. */
+} esp_privilege_umode_domain_fault_t;
 
 /**
  * @brief Result of a run of the domain code
@@ -73,7 +87,12 @@ typedef enum {
  */
 typedef struct {
     esp_privilege_umode_domain_exit_reason_t reason; /**< Exit reason of the run. */
-    int32_t value;                      /**< Value returned by the entry function, for ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_RETURN. */
+    union {
+        int32_t value;                            /**< Value returned by the entry function or passed to the exit
+                                                       ECALL, for ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_RETURN. */
+        esp_privilege_umode_domain_fault_t fault; /**< Data of the exception, for
+                                                       ESP_PRIVILEGE_UMODE_DOMAIN_EXIT_FAULT. */
+    };
 } esp_privilege_umode_domain_result_t;
 
 /**
@@ -99,12 +118,17 @@ esp_err_t esp_privilege_umode_domain_create(esp_privilege_umode_domain_handle_t 
  * The caller does four things with the memory it provides.
  *
  * - Allocates the memory page-aligned, for example with heap_caps_aligned_calloc(), which also clears it.
- * - Writes the code and data into it before esp_privilege_umode_domain_finalize().
+ * - Writes the code and data into it before esp_privilege_umode_domain_finalize(). Code in external RAM is
+ *   written before this call.
  * - Uses each page for one region of one domain.
  * - Frees the memory after esp_privilege_umode_domain_destroy() returns ESP_OK.
  *
- * @note The memory is in internal RAM. Memory mapped with ESP_PRIVILEGE_UMODE_DOMAIN_EXECUTE is in internal RAM
- *       that the CPU can execute from.
+ * @note The memory is internal RAM, external RAM or flash, and a region does not span two of them. Flash is
+ *       mapped without ESP_PRIVILEGE_UMODE_DOMAIN_WRITE. Memory mapped with ESP_PRIVILEGE_UMODE_DOMAIN_EXECUTE is
+ *       memory that the CPU can execute from.
+ * @note For a region in external RAM mapped with ESP_PRIVILEGE_UMODE_DOMAIN_EXECUTE, this function writes the
+ *       code back from the cache and invalidates the instruction cache, so the caller does not sync the cache.
+ *       Code written into such a region after this call may not be seen by the domain.
  * @note Virtual address, memory and size are multiples of ESP_PRIVILEGE_UMODE_DOMAIN_PAGE_SIZE, and a region is at most
  *       4 MiB. The region ends at or below ESP_PRIVILEGE_UMODE_DOMAIN_ADDRESS_LIMIT and is separate from the other regions
  *       of the domain. If the mapping fails, the domain is unchanged.
@@ -136,21 +160,23 @@ esp_err_t esp_privilege_umode_domain_map(esp_privilege_umode_domain_handle_t dom
  * - The stack is readable, writable and not executable.
  * - The page right below the stack is not writable, so that a stack overflow raises an exception.
  *
- * Afterwards the memory map of the domain is fixed, and the domain can run.
+ * After this function returns ESP_OK, the memory map of the domain is fixed, and the domain can run.
  *
  * @param[in] domain Domain handle
- * @param[in] start Entry point, stack and initial registers
+ * @param[in] start Entry point and stack
  * @return
  *      - ESP_OK. The domain is ready to run
  *      - ESP_ERR_INVALID_ARG. The entry point, the stack, a mapping, a pointer or the calling context is invalid
  *      - ESP_ERR_INVALID_STATE. The domain is already finalized
+ *      - Other errors from signalling the other cores. The domain is not finalized.
  */
 esp_err_t esp_privilege_umode_domain_finalize(esp_privilege_umode_domain_handle_t domain, const esp_privilege_umode_domain_entry_t *start);
 
 /**
  * @brief Run the domain code on the calling task
  *
- * Calls the entry function with two arguments, and returns when the entry function returns.
+ * Calls the entry function with two arguments. Returns when the entry function returns or when the domain code
+ * executes the exit ECALL or raises an exception.
  *
  * @note Do not delete the calling task until this function returns.
  *
@@ -160,9 +186,9 @@ esp_err_t esp_privilege_umode_domain_finalize(esp_privilege_umode_domain_handle_
  * @param[out] result Result of the run. Must stay valid until this function returns.
  *
  * @return
- *      - ESP_OK. The entry function returned
+ *      - ESP_OK. The run took place. The result holds the reason why the run ended
  *      - ESP_ERR_INVALID_ARG. A pointer or the calling context is invalid
- *      - ESP_ERR_INVALID_STATE. The domain cannot run
+ *      - ESP_ERR_INVALID_STATE. The domain is not finalized
  */
 esp_err_t esp_privilege_umode_domain_run(esp_privilege_umode_domain_handle_t domain, uint32_t arg0, uint32_t arg1,
                                          esp_privilege_umode_domain_result_t *result);

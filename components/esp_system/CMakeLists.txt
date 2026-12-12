@@ -126,7 +126,7 @@ else()
 
     set(priv_requires esp_mspi esp_timer esp_mm
                       esp_hal_clock esp_hal_mspi esp_hal_wdt esp_hal_debug_assist
-                      esp_hal_uart esp_hal_dma esp_hal_security
+                      esp_hal_uart esp_hal_dma esp_hal_security esp_hal_sd
                       # [refactor-todo] requirements due to init code,
                       # should be removable once using component init functions
                       # link-time registration is used.
@@ -146,6 +146,7 @@ else()
         list(APPEND priv_requires esp_pm)
     endif()
 
+
     idf_component_register(SRCS "${srcs}"
                         INCLUDE_DIRS include
                         PRIV_REQUIRES ${priv_requires}
@@ -157,11 +158,10 @@ else()
     endif()
 
     if(IDF_BUILD_V2 AND CONFIG_PM_ENABLE)
-        # [refactor-todo] IDF-16183: esp_system does not use esp_pm, so it is only
-        # included and not linked. Something has to keep esp_pm in the build so that
-        # its startup registration is linked, and the components that use power
-        # management only include it under their own narrower conditions.
+        # [refactor-todo] IDF-16183: esp_system links esp_pm because the interrupt vectors and FreeRTOS call
+        # esp_pm functions.
         idf_component_include(esp_pm)
+        target_link_libraries(${COMPONENT_LIB} PRIVATE idf::esp_pm)
     endif()
 
     add_subdirectory(port)

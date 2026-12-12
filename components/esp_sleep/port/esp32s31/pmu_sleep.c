@@ -14,6 +14,7 @@
 #include "soc/soc.h"
 #include "soc/rtc.h"
 #include "soc/pmu_struct.h"
+#include "hal/pmu_ll.h"
 #include "esp_private/esp_pmu.h"
 #include "esp_private/esp_clk_tree_common.h"
 #include "esp_private/sleep_clock_icg.h"
@@ -266,6 +267,11 @@ const pmu_sleep_config_t* pmu_sleep_config_default(pmu_sleep_config_t *config, p
 static void pmu_sleep_power_init(pmu_context_t *ctx, const pmu_sleep_power_config_t *power, bool dslp)
 {
     pmu_ll_hp_set_dig_power(ctx->hal->dev, HP(SLEEP), power->hp_sys.dig_power.val);
+    if (!dslp) {
+        /* HP_MODEM is entered autonomously by the modem, keep its CPU power domain
+         * setting consistent with HP_SLEEP. */
+        pmu_ll_hp_set_cpu_pd_en(ctx->hal->dev, HP(MODEM), power->hp_sys.dig_power.pd_hp_cpu_pd_en);
+    }
     pmu_ll_hp_set_clk_power(ctx->hal->dev, HP(SLEEP), power->hp_sys.clk_power.val);
     pmu_ll_hp_set_xtal_xpd (ctx->hal->dev, HP(SLEEP), power->hp_sys.xtal.xpd_xtal);
 
@@ -467,8 +473,8 @@ bool pmu_sleep_finish(bool dslp)
             if (!ref_160_enabled) {
                 _clk_gate_ll_ref_160m_clk_en(true);
             }
-            _modem_clock_ll_enable_pll_clock_source(true);
-            _modem_clock_ll_enable_pll_clock_source(false);
+            _modem_clock_ll_select_clock_source(SOC_MOD_CLK_PLL_F160M);
+            _modem_clock_ll_select_clock_source(SOC_MOD_CLK_XTAL);
             if (!ref_160_enabled) {
                 _clk_gate_ll_ref_160m_clk_en(false);
             }

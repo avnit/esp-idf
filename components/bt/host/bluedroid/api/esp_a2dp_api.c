@@ -74,6 +74,14 @@ esp_err_t esp_a2d_sink_register_stream_endpoint(uint8_t seid, const esp_a2d_mcc_
 {
     ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
 
+#if BTC_AV_EXT_CODEC == FALSE
+    /* Without an external codec the endpoints come from the internal SBC
+     * capability, so btc_av_reg_sep() is not built and there is nothing to
+     * check the arguments against. Reject the request outright. */
+    (void)seid;
+    (void)mcc;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     if (mcc == NULL || seid >= ESP_A2D_MAX_SEPS) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -100,6 +108,7 @@ esp_err_t esp_a2d_sink_register_stream_endpoint(uint8_t seid, const esp_a2d_mcc_
 
     bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
     return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#endif
 }
 
 esp_err_t esp_a2d_sink_deinit(void)
@@ -131,6 +140,13 @@ esp_err_t esp_a2d_sink_register_data_callback(esp_a2d_sink_data_cb_t callback)
 {
     ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
 
+#if BTC_AV_EXT_CODEC == TRUE
+    /* No internal decoder is built with the external codec, so no decoded PCM
+     * is ever produced. Reject the call instead of accepting a callback that
+     * would never be invoked. */
+    (void)callback;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     if (g_a2dp_sink_ongoing_deinit) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -145,12 +161,20 @@ esp_err_t esp_a2d_sink_register_data_callback(esp_a2d_sink_data_cb_t callback)
 
     bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
     return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#endif
 }
 
 esp_err_t esp_a2d_sink_register_audio_data_callback(esp_a2d_sink_audio_data_cb_t callback)
 {
     ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
 
+#if BTC_AV_EXT_CODEC == FALSE
+    /* Encoded frames are only delivered on the external codec path, where the
+     * stack has no decoder. With the internal codec the decoded PCM goes to the
+     * data callback instead. */
+    (void)callback;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     if (g_a2dp_sink_ongoing_deinit) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -165,6 +189,7 @@ esp_err_t esp_a2d_sink_register_audio_data_callback(esp_a2d_sink_audio_data_cb_t
 
     bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
     return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#endif
 }
 
 esp_err_t esp_a2d_sink_connect(esp_bd_addr_t remote_bda)
@@ -464,6 +489,14 @@ esp_err_t esp_a2d_source_register_stream_endpoint(uint8_t seid, const esp_a2d_mc
 {
     ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
 
+#if BTC_AV_EXT_CODEC == FALSE
+    /* Without an external codec the endpoints come from the internal SBC
+     * capability, so btc_av_reg_sep() is not built and there is nothing to
+     * check the arguments against. Reject the request outright. */
+    (void)seid;
+    (void)mcc;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     if (mcc == NULL || seid >= ESP_A2D_MAX_SEPS) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -490,6 +523,36 @@ esp_err_t esp_a2d_source_register_stream_endpoint(uint8_t seid, const esp_a2d_mc
 
     bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
     return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#endif
+}
+
+esp_err_t esp_a2d_source_register_vendor_codec_ops(const esp_a2d_vendor_codec_ops_t *ops)
+{
+#if (BTC_AV_CODEC_VENDOR_INCLUDED == TRUE)
+    ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
+
+    /* no g_a2dp_on_deinit check: it is cleared only once BTC has run the source init this may
+     * follow, and BTC checks the source is initialized when it gets this */
+    if (g_a2dp_source_ongoing_deinit) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    btc_msg_t msg = {0};
+    msg.sig = BTC_SIG_API_CALL;
+    msg.pid = BTC_PID_A2DP;
+    msg.act = BTC_AV_SRC_API_REG_VENDOR_OPS_EVT;
+
+    btc_av_args_t arg = {0};
+    arg.vendor_ops = ops;
+
+    /* Switch to BTC context */
+    bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
+    return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#else
+    (void)ops;
+    LOG_WARN("A2DP vendor codecs are disabled. Enable CONFIG_BT_A2DP_CODEC_VENDOR_ENABLED first");
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 esp_err_t esp_a2d_source_deinit(void)
@@ -601,6 +664,13 @@ esp_err_t esp_a2d_source_register_data_callback(esp_a2d_source_data_cb_t callbac
 {
     ESP_BLUEDROID_STATUS_CHECK(ESP_BLUEDROID_STATUS_ENABLED);
 
+#if BTC_AV_EXT_CODEC == TRUE
+    /* The internal SBC encoder is not built with the external codec, so the
+     * stack never pulls PCM from the application. Reject the call instead of
+     * accepting a callback that would never be invoked. */
+    (void)callback;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     if (g_a2dp_source_ongoing_deinit) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -615,6 +685,7 @@ esp_err_t esp_a2d_source_register_data_callback(esp_a2d_source_data_cb_t callbac
 
     bt_status_t stat = btc_transfer_context(&msg, &arg, sizeof(btc_av_args_t), NULL, NULL);
     return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+#endif
 }
 
 esp_err_t esp_a2d_source_audio_data_send(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_audio_buff_t *audio_buf)
@@ -633,10 +704,11 @@ esp_err_t esp_a2d_source_audio_data_send(esp_a2d_conn_hdl_t conn_hdl, esp_a2d_au
         return ESP_ERR_INVALID_SIZE;
     }
 
-    if (btc_a2d_src_audio_data_send(conn_hdl, audio_buf) != BT_STATUS_SUCCESS) {
-        return ESP_FAIL;
+    bt_status_t stat = btc_a2d_src_audio_data_send(conn_hdl, audio_buf);
+    if (stat == BT_STATUS_NOT_READY) {
+        return ESP_ERR_INVALID_STATE;
     }
-    return ESP_OK;
+    return (stat == BT_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
 }
 
 #endif /* BTC_AV_SRC_INCLUDED */
