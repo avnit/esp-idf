@@ -337,11 +337,11 @@ endfunction()
 function(__idf_build_link_whole_archive target scope library)
     idf_build_get_property(linker_type LINKER_TYPE)
     if(linker_type STREQUAL "GNU")
-        set(link_option "SHELL:-Wl,--whole-archive $<TARGET_FILE:${library}> -Wl,--no-whole-archive")
+        set(link_option "SHELL:-Wl,--whole-archive \"$<TARGET_FILE:${library}>\" -Wl,--no-whole-archive")
     elseif(linker_type STREQUAL "Darwin")
-        set(link_option "SHELL:-Wl,-force_load $<TARGET_FILE:${library}>")
+        set(link_option "SHELL:-Wl,-force_load \"$<TARGET_FILE:${library}>\"")
     elseif(linker_type STREQUAL "ULP_FSM")
-        set(link_option "SHELL:--whole-archive $<TARGET_FILE:${library}> --no-whole-archive")
+        set(link_option "SHELL:--whole-archive \"$<TARGET_FILE:${library}>\" --no-whole-archive")
     else()
         target_link_libraries(${target} ${scope} ${library})
         return()
@@ -1292,6 +1292,15 @@ function(idf_build_generate_metadata)
 
     idf_build_get_property(component_interfaces COMPONENT_INTERFACES)
     __get_components_metadata(COMPONENTS "${component_interfaces}" OUTPUT all_component_info_json)
+
+    # Add the subprojects with a configuration of their own to
+    # project_description.json. The list is read when the build files are
+    # generated, after every subproject is added.
+    idf_build_get_property(subprojects_json __SUBPROJECTS_JSON)
+    if(NOT subprojects_json)
+        idf_build_set_property(__SUBPROJECTS_JSON "[]")
+    endif()
+    set(subprojects_json "$<TARGET_PROPERTY:idf_build_properties,__SUBPROJECTS_JSON>")
 
     if(NOT DEFINED ARG_GDBINIT_DIR)
         set(ARG_GDBINIT_DIR "${BUILD_DIR}/gdbinit")
