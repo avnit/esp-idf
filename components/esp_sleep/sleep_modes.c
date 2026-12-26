@@ -366,7 +366,7 @@ static void ext0_wakeup_prepare(void);
 #if SOC_PM_SUPPORT_EXT1_WAKEUP
 static void ext1_wakeup_prepare(void);
 #endif
-static esp_err_t timer_wakeup_prepare(int64_t sleep_duration);
+static esp_err_t timer_wakeup_prepare(int64_t sleep_duration, bool allow_sleep_rejection);
 #if SOC_TOUCH_SENSOR_SUPPORTED
 static void touch_wakeup_prepare(void);
 #endif
@@ -684,7 +684,7 @@ static SLEEP_FN_ATTR void misc_modules_sleep_prepare(uint32_t sleep_flags, bool 
 #endif
     }
 #if CONFIG_ESP_ENABLE_PVT && SOC_PVT_EN_WITH_SLEEP
-    pvt_auto_dbias_enable(false, false);
+    pvt_auto_dbias_enable(false, deep_sleep);
 #endif
 
 #if SOC_ADC_SUPPORTED
@@ -1165,7 +1165,7 @@ static esp_err_t SLEEP_FN_ATTR esp_sleep_start(uint32_t sleep_flags, esp_sleep_m
     // Configure timer wakeup
     bool timer_wakeup_armed = false;
     if (!should_skip_sleep && (s_config.wakeup_triggers & RTC_TIMER_TRIG_EN)) {
-        if (timer_wakeup_prepare(sleep_duration) != ESP_OK) {
+        if (timer_wakeup_prepare(sleep_duration, allow_sleep_rejection) != ESP_OK) {
             should_skip_sleep = allow_sleep_rejection ? true : false;
         } else {
             timer_wakeup_armed = true;
@@ -1192,31 +1192,36 @@ static esp_err_t SLEEP_FN_ATTR esp_sleep_start(uint32_t sleep_flags, esp_sleep_m
         sleep_cache_suspend();
     }
 #endif
-    // Restore CPU frequency (Will fallback to rtc_clk_cpu_freq_set_config if PLL source is not configured.)
-#if SOC_PM_SUPPORT_PMU_MODEM_STATE && !SOC_PM_BBPLL_PD_IN_MODEM_STATE
+    // Restore CPU frequency
+#if SOC_PM_SUPPORT_PMU_MODEM_STATE && !SOC_PM_BBPLL_PD_IN_MODEM_STATE && !SOC_PM_MODEM_STATE_USE_XTAL
     if (pmu_sleep_pll_already_enabled()) {
-        /* While the lock is held the PMU forces the HP_ROOT mux, so the PCR dividers
-         * written here take effect on that forced root, which may differ from the root
-         * the restored dividers were computed for. The order below must therefore follow
-         * the root the dividers belong to. */
-        const uint32_t xtal_freq_mhz = (uint32_t)rtc_clk_xtal_freq_get();
-        if (cpu_freq_config.source_freq_mhz <= xtal_freq_mhz) {
-            /* Low frequency sources AHB divider value are typically 1, set while the PLL root is forced would
-             * overclock the bus, and on a forced XTAL root they would simply not be in effect yet. Release first. */
-            rtc_clk_modem_state_mux_lock_release();
-            rtc_clk_cpu_freq_set_config_fast(&cpu_freq_config);
+        const int max_freq_mhz = sleep_modem_get_max_freq_mhz();
+        assert(max_freq_mhz > 0);
+        rtc_cpu_freq_config_t max_freq_config;
+        rtc_clk_cpu_freq_mhz_to_config(max_freq_mhz, &max_freq_config);
+        if (max_freq_config.source == SOC_CPU_CLK_SRC_XTAL) {
+            /* Release the PMU-owned mux first so the XTAL dividers are written
+             * against the XTAL root, not the forced PLL root. */
+            clk_ll_cpu_clk_src_lock_release();
+            rtc_clk_cpu_freq_set_config(&max_freq_config);
         } else {
-            /* PLL dividers match the root currently forced, so program them before
-             * releasing; the reverse order would run the PLL root with the non-PLL
-             * dividers. On an XTAL-forced target this only under-clocks the bus. */
-            rtc_clk_cpu_freq_set_config_fast(&cpu_freq_config);
-            rtc_clk_modem_state_mux_lock_release();
+            /* Program the PLL while the PMU owns the mux, so the CPU is already
+             * at the maximum frequency when the mux is handed back. */
+            rtc_clk_cpu_freq_to_pll_and_pll_lock_release(max_freq_mhz);
         }
     } else
 #endif
     {
-        rtc_clk_cpu_freq_set_config_fast(&cpu_freq_config);
+#if SOC_PM_SUPPORT_PMU_MODEM_STATE && !SOC_PM_BBPLL_PD_IN_MODEM_STATE && SOC_PM_MODEM_STATE_USE_XTAL
+        if (pmu_sleep_pll_already_enabled()) {
+            /* The digital system runs from XTAL in modem state on this target:
+             * hand the mux back first so the frequency restored below takes effect. */
+            rtc_clk_modem_pll_lock_release();
+        }
+#endif
+        rtc_clk_cpu_freq_set_config(&cpu_freq_config);
     }
+
     esp_sleep_execute_event_callbacks(SLEEP_EVENT_SW_CLK_READY, (void *)0);
 
     if (!deep_sleep) {
@@ -2076,7 +2081,7 @@ esp_err_t esp_sleep_enable_vddbat_recover_wakeup(void)
 }
 #endif
 
-static SLEEP_FN_ATTR esp_err_t timer_wakeup_prepare(int64_t sleep_duration)
+static SLEEP_FN_ATTR esp_err_t timer_wakeup_prepare(int64_t sleep_duration, bool allow_sleep_rejection)
 {
     if (sleep_duration < 0) {
         sleep_duration = 0;
@@ -2085,15 +2090,24 @@ static SLEEP_FN_ATTR esp_err_t timer_wakeup_prepare(int64_t sleep_duration)
     int64_t ticks = rtc_time_us_to_slowclk(sleep_duration, s_config.rtc_clk_cal_period);
     int64_t target_wakeup_tick = s_config.rtc_ticks_at_sleep_start + ticks;
 
+    /* The anchor is sampled before steps that may block unboundedly (e.g. a console UART
+     * flush), so the target can already be in the past. Arming it then makes the prepare
+     * time count as sleep, and the tick compensation steps past xNextTaskUnblockTime.
+     * Checked in software for every target, so no per-chip capability is needed here. */
+    int64_t earliest_tick = rtc_time_get() + SLEEP_TIMER_ALARM_TO_SLEEP_TICKS;
 #if CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP
-    int64_t backup_cost_ticks = rtc_time_us_to_slowclk(((pmu_sleep_machine_constant_t *)PMU_instance()->mc)->hp.regdma_a2s_work_time_us, s_config.rtc_clk_cal_period);
-    // Last timer wake-up validity check
-    if ((sleep_duration == 0) || \
-        (target_wakeup_tick < rtc_time_get() + SLEEP_TIMER_ALARM_TO_SLEEP_TICKS + backup_cost_ticks)) {
-        // Treat too short sleep duration setting as timer reject
-        return ESP_ERR_SLEEP_REJECT;
-    }
+    /* REGDMA restores the peripheral context before the CPU resumes, so account for it */
+    earliest_tick += rtc_time_us_to_slowclk(((pmu_sleep_machine_constant_t *)PMU_instance()->mc)->hp.regdma_a2s_work_time_us, s_config.rtc_clk_cal_period);
 #endif
+    if (target_wakeup_tick < earliest_tick) {
+        /* Light sleep and esp_deep_sleep_try_to_start() both return the rejection to the
+         * caller. esp_deep_sleep_start() drops it and never returns, so it still needs a
+         * programmed comparator rather than an unarmed one. */
+        if (allow_sleep_rejection) {
+            return ESP_ERR_SLEEP_REJECT;
+        }
+        target_wakeup_tick = earliest_tick;
+    }
     rtc_timer_hal_set_wakeup_time(0, target_wakeup_tick);
     return ESP_OK;
 }

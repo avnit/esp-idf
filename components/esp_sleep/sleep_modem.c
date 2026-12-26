@@ -32,6 +32,9 @@ ESP_LOG_ATTR_TAG(TAG, "sleep_modem");
 static void esp_pm_light_sleep_default_params_config(int min_freq_mhz, int max_freq_mhz);
 #endif
 
+/* Maximum CPU frequency from esp_pm_configure(), for the modem-state wake path. */
+static int s_max_freq_mhz;
+
 #if SOC_PM_RETENTION_HAS_CLOCK_BUG && CONFIG_MAC_BB_PD
 static bool s_modem_sleep = false;
 static uint8_t s_modem_prepare_ref = 0;
@@ -227,6 +230,11 @@ bool modem_domain_pd_allowed(void)
     const sleep_retention_module_bitmap_t inited_modules = sleep_retention_get_inited_modules();
     const sleep_retention_module_bitmap_t created_modules = sleep_retention_get_created_modules();
     const sleep_retention_module_bitmap_t retained_modules = sleep_retention_get_retained_modules();
+    /* effective_*: inited/created after dropping detached KEEP_DOMAIN_WHILE_ATTACHED modules */
+    const sleep_retention_module_bitmap_t effective_inited =
+            sleep_retention_pd_constraint_filter(inited_modules);
+    const sleep_retention_module_bitmap_t effective_created =
+            sleep_retention_pd_constraint_filter(created_modules);
 
     sleep_retention_module_bitmap_t mask = (sleep_retention_module_bitmap_t){ .bitmap = { 0 } };
 #if SOC_WIFI_SUPPORTED
@@ -241,9 +249,12 @@ bool modem_domain_pd_allowed(void)
     mask.bitmap[SLEEP_RETENTION_MODULE_802154_MAC >> 5] |= BIT(SLEEP_RETENTION_MODULE_802154_MAC % 32);
     mask.bitmap[SLEEP_RETENTION_MODULE_BT_BB >> 5] |= BIT(SLEEP_RETENTION_MODULE_BT_BB % 32);
 #endif
+#if SOC_PM_SUPPORT_REGDMA_TRIGGERED_PHY
+    mask.bitmap[SLEEP_RETENTION_MODULE_PHY_FE >> 5] |= BIT(SLEEP_RETENTION_MODULE_PHY_FE % 32);
+#endif
 
-    const sleep_retention_module_bitmap_t modem_domain_inited_modules = sleep_retention_module_bitmap_and(inited_modules, mask);
-    const sleep_retention_module_bitmap_t modem_domain_created_modules = sleep_retention_module_bitmap_and(created_modules, mask);
+    const sleep_retention_module_bitmap_t modem_domain_inited_modules = sleep_retention_module_bitmap_and(effective_inited, mask);
+    const sleep_retention_module_bitmap_t modem_domain_created_modules = sleep_retention_module_bitmap_and(effective_created, mask);
     const sleep_retention_module_bitmap_t modem_domain_retained_modules = sleep_retention_module_bitmap_and(retained_modules, mask);
     bool ic = sleep_retention_module_bitmap_eq(modem_domain_inited_modules, modem_domain_created_modules);
     bool cr = sleep_retention_module_bitmap_eq(modem_domain_created_modules, modem_domain_retained_modules);
@@ -276,6 +287,7 @@ bool IRAM_ATTR sleep_modem_wifi_modem_state_skip_light_sleep(void)
 
 esp_err_t sleep_modem_configure(int max_freq_mhz, int min_freq_mhz, bool light_sleep_enable)
 {
+    s_max_freq_mhz = max_freq_mhz;
 #if CONFIG_ESP_WIFI_ENHANCED_LIGHT_SLEEP
     extern int esp_wifi_internal_light_sleep_configure(bool);
     esp_wifi_internal_light_sleep_configure(light_sleep_enable);
@@ -286,6 +298,16 @@ esp_err_t sleep_modem_configure(int max_freq_mhz, int min_freq_mhz, bool light_s
     }
 #endif
     return ESP_OK;
+}
+
+int IRAM_ATTR sleep_modem_get_max_freq_mhz(void)
+{
+    return s_max_freq_mhz;
+}
+
+void IRAM_ATTR sleep_modem_set_max_freq_mhz(int max_freq_mhz)
+{
+    s_max_freq_mhz = max_freq_mhz;
 }
 
 #define PERIPH_INFORM_OUT_LIGHT_SLEEP_OVERHEAD_NO 2

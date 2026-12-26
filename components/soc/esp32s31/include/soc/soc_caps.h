@@ -107,6 +107,7 @@
 #define SOC_LIGHT_SLEEP_SUPPORTED       1
 #define SOC_DEEP_SLEEP_SUPPORTED        1
 #define SOC_MODEM_CLOCK_SUPPORTED       1
+#define SOC_MODEM_CLK_SOURCE_SELECTABLE 1
 #define SOC_PM_SUPPORTED                1
 #define SOC_BITSCRAMBLER_SUPPORTED      1
 #define SOC_SIMD_INSTRUCTION_SUPPORTED  1
@@ -590,6 +591,7 @@
 #define SOC_PM_SUPPORT_MAC_BB_PD        (1)
 
 #define SOC_PM_SUPPORT_MODEM_CLOCK_DOMAIN_ICG      (1)
+#define SOC_MODEM_DOMAIN_ICG_ACTIVE_PREINIT_SUPPORTED (1)
 
 #define SOC_PM_SUPPORT_PMU_CLK_ICG                 (1)
 #define SOC_PM_SUPPORT_PMU_RETENTION_CLK_ICG          (1)
@@ -614,6 +616,9 @@
 #define SOC_PM_SUPPORT_REGDMA_TRIGGERED_PHY        (1)
 #define SOC_PM_SUPPORT_PMU_MODEM_STATE             (1)
 #define MAC_SUPPORT_PMU_MODEM_STATE                SOC_PM_SUPPORT_PMU_MODEM_STATE
+/* SOC APB and MODEM APB are decoupled, so the digital system runs from XTAL in
+ * PMU modem state instead of a PLL */
+#define SOC_PM_MODEM_STATE_USE_XTAL                (1)
 #define SOC_PM_REGDMA_MODEM_LINK_PROTECT           (1)
 
 /*

@@ -248,6 +248,20 @@ static void btc_rc_reset_all(void)
     memset(btc_rc_cb_arr, 0, sizeof(btc_rc_cb_t) * BTC_RC_MAX_CONN);
 }
 
+static void btc_rc_close_all(void)
+{
+#if AVRC_DYNAMIC_MEMORY == TRUE
+    if (btc_rc_cb_arr == NULL) {
+        return;
+    }
+#endif
+    for (int i = 0; i < BTC_RC_MAX_CONN; i++) {
+        if (btc_rc_cb_arr[i].rc_connected) {
+            BTA_AvCloseRc(btc_rc_cb_arr[i].rc_handle);
+        }
+    }
+}
+
 /* the AVRCP APIs that carry no target device act on the active device */
 #define btc_rc_cb   (*btc_rc_default_cb())
 
@@ -1657,6 +1671,7 @@ static void btc_rc_upstreams_evt(UINT16 event, tAVRC_COMMAND *pavrc_cmd, UINT8 c
 
         if (p_cb == NULL) {
             BTC_TRACE_WARNING("Notification registration on unknown rc_handle %d", rc_handle);
+            send_reject_response(rc_handle, label, pavrc_cmd->pdu, AVRC_STS_BAD_CMD);
             break;
         }
         p_cb->rc_ntf[event_id - 1].registered = TRUE;
@@ -1899,18 +1914,25 @@ static void handle_rc_pas_rsp(uint8_t pdu, uint8_t rsp_code, uint8_t tl,
             }
             offset = (uint16_t)(offset + 4 + text_len);
         }
+        esp_avrc_app_setting_text_rsp_t *texts = osi_calloc(num * sizeof(*texts));
+        if (texts == NULL) {
+            btc_avrc_ct_pas_query_fail(pdu, 0xFF, tl, peer_addr);
+            return;
+        }
         text_rsp->tl = tl;
         text_rsp->num = num;
+        text_rsp->texts = texts;
         offset = 1;
         for (uint8_t i = 0; i < num; i++) {
             uint16_t charset = ((uint16_t)param[offset + 1] << 8) | param[offset + 2];
             uint8_t text_len = param[offset + 3];
-            text_rsp->texts[i].id = param[offset];
-            btc_avrc_ct_copy_text(&text_rsp->texts[i], charset, param + offset + 4, text_len);
+            texts[i].id = param[offset];
+            btc_avrc_ct_copy_text(&texts[i], charset, param + offset + 4, text_len);
             offset = (uint16_t)(offset + 4 + text_len);
         }
         btc_rc_fill_peer(&text_rsp->conn_hdl, peer_addr);
         btc_avrc_ct_cb_to_app(event, &cb_param);
+        osi_free(texts);
     }
 }
 
@@ -2494,6 +2516,7 @@ static void btc_avrc_ct_deinit(void)
 
         /// deinit CT-TG shared resources
         if (s_rc_tg_init != BTC_RC_TG_INIT_MAGIC) {
+            btc_rc_close_all();
             btc_rc_reset_all();
             if (g_av_with_rc) {
                 g_av_with_rc = false;
@@ -3024,6 +3047,7 @@ static void btc_avrc_tg_deinit(void)
 
         /// deinit CT-TG shared resources
         if (s_rc_ct_init != BTC_RC_CT_INIT_MAGIC) {
+            btc_rc_close_all();
             btc_rc_reset_all();
             if (g_av_with_rc) {
                 g_av_with_rc = false;
