@@ -44,9 +44,9 @@ typedef enum {
     HTTP_EVENT_HEADERS_SENT,     /*!< After sending all the headers to the server */
     HTTP_EVENT_HEADER_SENT = HTTP_EVENT_HEADERS_SENT, /*!< This header has been kept for backward compatibility
                                                            and will be deprecated in future versions esp-idf */
-    HTTP_EVENT_ON_HEADER,       /*!< Occurs when receiving each header sent from the server */
+    HTTP_EVENT_ON_HEADER,       /*!< Occurs when receiving each header sent from the server, interim (1xx) responses included */
     HTTP_EVENT_ON_HEADERS_COMPLETE, /*!< Occurs when all headers are received on the client side */
-    HTTP_EVENT_ON_STATUS_CODE,  /*!< Occurs when receiving the HTTP status code from the server */
+    HTTP_EVENT_ON_STATUS_CODE,  /*!< Occurs when receiving the HTTP status code from the server, not for interim (1xx) responses */
     HTTP_EVENT_ON_DATA,         /*!< Occurs when receiving data from the server, possibly multiple portions of the packet */
     HTTP_EVENT_ON_FINISH,       /*!< Occurs when complete data is received */
     HTTP_EVENT_DISCONNECTED,    /*!< The connection has been disconnected */
@@ -226,6 +226,7 @@ typedef struct {
     bool                        disable_auto_redirect;    /*!< Disable HTTP automatic redirects */
     int                         max_redirection_count;    /*!< Max number of redirections on receiving HTTP redirect status code, using default value if zero*/
     int                         max_authorization_retries;    /*!< Max connection retries on receiving HTTP unauthorized status code, using default value if zero. Disables authorization retry if -1*/
+    int                         max_interim_responses;    /*!< Max number of interim (1xx) responses accepted before the final response of a request, using default value (10) if zero. A negative value rejects any interim response */
     http_event_handle_cb        event_handler;             /*!< HTTP Event Handle */
     esp_http_client_transport_t transport_type;           /*!< HTTP transport type, see `esp_http_client_transport_t` */
     int                         buffer_size;              /*!< HTTP receive buffer size */
@@ -393,6 +394,8 @@ esp_err_t esp_http_client_request_send(esp_http_client_handle_t client, int writ
 
 /**
  * @brief       Cancel an ongoing HTTP request. This API closes the current socket and opens a new socket with the same esp_http_client context.
+ *
+ * @note        Do not call this from the client's own event handler.
  *
  * @param       client  The esp_http_client handle
  * @return
@@ -768,6 +771,13 @@ int esp_http_client_chunk_write_end(esp_http_client_handle_t client, bool last_c
  *     - Download data length defined by content-length header. For a response to a HEAD
  *       request, with any status, this is the length that the server declares for the
  *       resource. No body follows, and `esp_http_client_read()` returns 0.
+ *
+ * @note       Interim (1xx) responses other than 101 are skipped: their headers are
+ *             reported as HTTP_EVENT_ON_HEADER, and the call returns with the final
+ *             response. A request with `Expect: 100-continue` must therefore send its
+ *             body without waiting for the 100. The call fails after more than
+ *             `max_interim_responses` interim responses, or if an interim response
+ *             closes the connection (HTTP/1.0 or `Connection: close`).
  */
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client);
 
@@ -894,6 +904,17 @@ esp_http_client_transport_t esp_http_client_get_transport_type(esp_http_client_h
  *             When received the 30x code from the server, the client stores the redirect URL provided by the server.
  *             This function will set the current URL to redirect to enable client to execute the redirection request.
  *             When `disable_auto_redirect` is set, the client will not call this function but the event `HTTP_EVENT_REDIRECT` will be dispatched giving the user control over the redirection event.
+ *
+ * @note       A 303 See Other is followed with a GET and no body (RFC 9110, section 15.4.4).
+ *             These content headers are removed with the body (RFC 9110, section 15.4, item 5,
+ *             and RFC 9530), whether the client or the app set them: Content-Encoding,
+ *             Content-Language, Content-Location, Content-Type, Content-Length, Digest,
+ *             Content-Digest, Repr-Digest and Last-Modified. Other headers are kept.
+ *             The method, post field and these headers are changed only when the redirect is followed.
+ *             To send a request with a body on the same handle afterwards, set the method,
+ *             post field and content headers again.
+ *             A HEAD is the exception: it is followed with a HEAD, and its post field and
+ *             headers are left as the app set them.
  *
  * @param[in]  client  The esp_http_client handle
  *
